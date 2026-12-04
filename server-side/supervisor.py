@@ -5,20 +5,48 @@ from server import database, COMMAND_TIMEOUT
 
 mcp=FastMCP('Desktop Hub Supervisor',host='0.0.0.0',port=8766,stateless_http=True,json_response=True)
 
+DEVICE_COLUMNS = """SELECT a.id,a.name,a.revoked,p.seen,p.info
+                    FROM agents a LEFT JOIN presence p ON a.id=p.id"""
+
+def device_from_row(row):
+    aid,name,rev,seen,info=row
+    return {"id":aid,"name":name,
+            "state":"revoked" if rev else "online" if seen and time.time()-seen<35 else "offline",
+            "last_seen":seen,"info":json.loads(info or "{}")}
+
 def devices():
     with database() as db:
-        rows=db.execute('SELECT a.id,a.name,a.revoked,p.seen,p.info FROM agents a LEFT JOIN presence p ON a.id=p.id ORDER BY a.name').fetchall()
-    return [{'id':aid,'name':name,'state':'revoked' if rev else 'online' if seen and time.time()-seen<35 else 'offline','last_seen':seen,'info':json.loads(info or '{}')} for aid,name,rev,seen,info in rows]
+        return [device_from_row(row) for row in db.execute(DEVICE_COLUMNS+" ORDER BY a.name")]
+
+ANDROID_TOOLS = (
+    "android_status", "android_list_apps", "android_open_app", "android_screen_info",
+    "android_snapshot", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot",
+)
+
+def annotate_device(device):
+    info = device["info"]
+    android = str(info.get("os", "")).casefold() == "android"
+    if device["state"] != "online" and not info:
+        return device
+    return {
+        **device,
+        "platform": "android" if android else "desktop",
+        "tool_namespace": "android_" if android else "agent_",
+        "control_ready": device["state"] == "online" and bool(info.get("remote_enabled")),
+    }
 
 @mcp.tool()
 def agents_list()->list[dict]:
-    """List enrolled devices and their live connection status, without API keys."""
-    return devices()
+    """List enrolled devices, platform, control readiness and tool namespace. Use android_* for Android and agent_* for Windows after selecting the device."""
+    return [annotate_device(d) for d in devices()]
 
 @mcp.tool()
 def agent_status(agent:str)->dict:
     """Get connection, operating system and display information for a named device."""
-    return next((d for d in devices() if agent in (d['id'],d['name'])),{'error':'Unknown device'})
+    with database() as db:
+        row=db.execute(DEVICE_COLUMNS+""" WHERE a.id=? OR a.name=?
+                       ORDER BY CASE WHEN a.id=? THEN 0 ELSE 1 END LIMIT 1""",(agent,agent,agent)).fetchone()
+    return annotate_device(device_from_row(row)) if row else {"error":"Unknown device"}
 
 @mcp.tool()
 def agent_monitors(agent:str)->dict:
@@ -50,7 +78,7 @@ def preview_status(job_id:str)->dict:
 
 @mcp.tool()
 async def agent_preview_wait(agent:str,activity:Literal['thinking','mouse','screen_info','screen_view','keyboard']='thinking',text:str='')->dict:
-    """Run a visual-only animation test with a maximum 10-second result wait. No real mouse or keyboard control."""
+    """Send an animation test and wait up to ten seconds for acknowledgement. Android may acknowledge while its overlay is hidden. Use android_status to check overlay visibility."""
     job=agent_preview(agent,activity,text)
     if 'job_id' not in job: return job
     jid=job['job_id']
@@ -68,10 +96,33 @@ from mcp.types import TextContent, ImageContent
 from remote_actions import enqueue, poll, cancel
 import base64
 
+ANDROID_BLOCKERS = {
+    "accessibility_disabled": "Enable Desktop Agent Hub in Android Accessibility settings.",
+    "local_control_disabled": "Enable Allow remote screen control in the Android app.",
+    "screen_off": "Turn on the Android screen.",
+    "device_locked": "Unlock the Android device locally.",
+    "session_stopped": "Reconnect the Android app to the hub.",
+}
+
+def control_error(device):
+    if device.get("error"):
+        return {"ok":False,"error_code":"UNKNOWN_DEVICE","error":"Unknown device"}
+    state = device.get("state")
+    if state != "online":
+        code = "DEVICE_REVOKED" if state == "revoked" else "DEVICE_OFFLINE"
+        return {"ok":False,"error_code":code,"error":f"Device is {state or 'offline'}"}
+    info = device["info"]
+    if not info.get("remote_enabled"):
+        reason = info.get("control_blocker") if device.get("platform") == "android" else None
+        return {"ok":False,"error_code":str(reason or "control_disabled").upper(),
+                "error":ANDROID_BLOCKERS.get(reason,"Remote control not enabled locally on device")}
+    return None
+
 async def execute_action(agent,op,args):
     d=agent_status(agent)
-    if d.get('state')!='online': return {'ok':False,'error':'Device offline'}
-    if not d.get('info',{}).get('remote_enabled'): return {'ok':False,'error':'Remote control not enabled locally on device'}
+    unavailable = control_error(d)
+    if unavailable is not None:
+        return unavailable
     try: jid=enqueue(d['id'],op,args)
     except ValueError as e: return {'ok':False,'error':str(e)}
     try:
@@ -79,7 +130,7 @@ async def execute_action(agent,op,args):
             while True:
                 result=await asyncio.to_thread(poll,jid)
                 if result['state'] not in ('queued','delivered'): return result
-                await asyncio.sleep(.1)
+                await asyncio.sleep(.05 if d.get("platform")=="android" else .1)
     except TimeoutError:
         return {'ok':False,'state':'timeout','error':'No response within 10 seconds; action may have occurred, do not automatically retry'}
     finally:
@@ -284,6 +335,133 @@ async def agent_windows(agent:str)->dict:
 async def agent_native_status(agent:str)->dict:
     """Test the native local engine. Does not launch apps or capture the screen."""
     return await native_action(agent,'native_status',{'label':'Checking accessibility engine'})
+
+def android_device(agent):
+    device = agent_status(agent)
+    if device.get("error"):
+        return device, control_error(device)
+    if device.get("platform") != "android":
+        error = control_error(device) if device.get("state") != "online" else None
+        return device, error or {"ok":False,"error_code":"WRONG_PLATFORM",
+                                 "error":"This tool targets Android. Use agent_* for Windows."}
+    return device, None
+
+@mcp.tool()
+def android_status(agent:str)->dict:
+    """Inspect Android connectivity and control readiness. Reports local blockers, battery exemption, overlay visibility and tools for this client version."""
+    device, error = android_device(agent)
+    if error is not None:
+        return error
+    info = device["info"]
+    available = []
+    if device["state"] == "online":
+        available = list(ANDROID_TOOLS)
+        if not info.get("android_app_tools"):
+            available = [tool for tool in available if tool not in ("android_list_apps","android_open_app")]
+        if not info.get("android_find_elements"):
+            available.remove("android_find_elements")
+    return {"ok":True,"device":device["name"],"state":device["state"],"version":info.get("client_version"),
+            "control_ready":device["control_ready"],"control_blocker":control_error(device),
+            "accessibility_connected":info.get("native_supported") if available else None,
+            "battery_exempt":info.get("battery_exempt") if available else None,
+            "overlay_visible":info.get("overlay_visible") if available else None,"tools":available}
+
+async def android_action(agent,operation,args,*,app_tools=False):
+    device, error = android_device(agent)
+    if error is not None:
+        return error
+    unavailable = control_error(device)
+    if unavailable is not None:
+        return unavailable
+    info = device["info"]
+    if app_tools and not info.get("android_app_tools"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Desktop Agent Hub Android 0.2 or newer for app listing and launch."}
+    if not info.get("native_supported"):
+        return {"ok":False,"error_code":"ACCESSIBILITY_DISABLED","error":ANDROID_BLOCKERS["accessibility_disabled"]}
+    result = await execute_action(device["id"],operation,args)
+    if not result.get("ok") and "error_code" not in result:
+        if result.get("state") == "disabled":
+            _, device_error = android_device(agent)
+            return device_error or control_error(agent_status(agent)) or {
+                "ok":False,"error_code":"CONTROL_UNAVAILABLE","error":"Local control changed during the operation."}
+        if result.get("state") == "timeout":
+            return {**result,"error_code":"ACTION_TIMEOUT","error":result.get("error","Result timed out. Inspect before retrying.")}
+    return result
+
+@mcp.tool()
+async def android_list_apps(agent:str,query:str="",offset:int=0,limit:int=40)->dict:
+    """List launchable Android apps by label or package ID, without viewing the screen. Use next_offset to page."""
+    if len(query)>100 or offset<0 or not 1<=limit<=100:
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use query up to 100 characters, offset >= 0 and limit 1–100."}
+    return await android_action(agent,"android_list_apps",{"query":query,"offset":offset,"limit":limit,
+                                "label":"Listing Android apps"},app_tools=True)
+
+@mcp.tool()
+async def android_open_app(agent:str,package_id:str)->dict:
+    """Open an installed Android app by package ID from android_list_apps. Works with a hidden overlay. Success means Android accessibility observed it in the foreground."""
+    if len(package_id)>255 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+",package_id):
+        return {"ok":False,"error_code":"INVALID_PACKAGE","error":"Use a package ID returned by android_list_apps."}
+    return await android_action(agent,"android_open_app",{"package_id":package_id,
+                                "label":"Opening Android app"},app_tools=True)
+
+@mcp.tool()
+async def android_screen_info(agent:str)->dict:
+    """Get Android foreground package ID and screen geometry. Use android_snapshot for elements."""
+    return await android_action(agent,"screen_info",{"label":"Checking Android screen"})
+
+@mcp.tool()
+async def android_snapshot(agent:str,window_id:str="")->dict:
+    """Read the Android accessibility tree and fresh element refs. Protected Android windows return an explicit error."""
+    return await android_action(agent,"native_snapshot",{"window_id":window_id[:160],"label":"Reading Android screen"})
+
+@mcp.tool()
+async def android_find_elements(agent:str,query:str,limit:int=12,window_id:str="")->dict:
+    """Search the current Android accessibility tree locally by label. Returns only matching elements, bounds and fresh refs. Requires Android 0.3. Use android_snapshot if you need the full tree."""
+    if not 1<=len(query.strip())<=100 or not 1<=limit<=30:
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use a label of 1–100 characters and a limit of 1–30."}
+    device,error=android_device(agent)
+    if error is not None:
+        return error
+    unavailable=control_error(device)
+    if unavailable is not None:
+        return unavailable
+    if not device["info"].get("android_find_elements"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.3 or use android_snapshot."}
+    return await android_action(agent,"android_find_elements",{"query":query,"limit":limit,
+                                "window_id":window_id[:160],"label":"Finding Android elements"})
+
+@mcp.tool()
+async def android_tap(agent:str,x:int,y:int,package_id:str)->dict:
+    """Tap observed physical-pixel coordinates on Android only if package_id is still in the foreground. Prefer android_click_element when a ref exists."""
+    if x<0 or y<0 or not package_id or len(package_id)>255:
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Supply nonnegative coordinates and the observed foreground package ID."}
+    return await android_action(agent,"mouse",{"x":x,"y":y,"action":"click","window_title":package_id,"label":"Tapping Android screen"})
+
+@mcp.tool()
+async def android_click_element(agent:str,ref_id:str,window_id:str="",inspect_after:bool=True)->dict:
+    """Tap a fresh Android accessibility ref from android_snapshot. Returns a new tree by default."""
+    if not re.fullmatch(r"a[0-9a-f]{32}",ref_id):
+        return {"ok":False,"error_code":"INVALID_REF","error":"Use a fresh Android ref from android_snapshot."}
+    return await android_action(agent,"native_click",{"ref_id":ref_id,"window_id":window_id[:160],
+                                "inspect_after":inspect_after,"label":"Tapping Android element"})
+
+@mcp.tool()
+async def android_type_text(agent:str,ref_id:str,text:str,window_id:str="",inspect_after:bool=True)->dict:
+    """Set literal text on an Android editable element identified by a fresh ref. Protected fields cannot be edited."""
+    if not re.fullmatch(r"a[0-9a-f]{32}",ref_id) or not 1<=len(text)<=500 or any(ord(c)<32 for c in text):
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Supply a fresh Android ref and 1–500 single-line characters."}
+    return await android_action(agent,"native_type",{"ref_id":ref_id,"text":text,"window_id":window_id[:160],
+                                "inspect_after":inspect_after,"label":"Entering text on Android"})
+
+@mcp.tool()
+async def android_screenshot(agent:str)->list[TextContent|ImageContent]:
+    """Capture Android display 0 and return a JPEG image. Use only when a UI tree is insufficient."""
+    result = await android_action(agent,"screenshot",{"screen":0,"label":"Viewing Android screen"})
+    image = result.pop("image",None)
+    contents = output(result)
+    if result.get("ok") and image:
+        contents.append(ImageContent(type="image",data=image,mimeType="image/jpeg"))
+    return contents
 
 # File access is explicitly enabled on the device, separately from desktop input.
 # There is no project-directory allowlist; normal local paths are handled by the

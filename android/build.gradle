@@ -1,0 +1,26 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+android {
+    namespace 'io.persamplex.agent'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.persamplex.agent'
+        minSdk 30
+        targetSdk 34
+        versionCode 3
+        versionName '0.3'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    implementation 'org.java-websocket:Java-WebSocket:1.6.0'
+    implementation 'org.slf4j:slf4j-api:2.0.17'
+}
