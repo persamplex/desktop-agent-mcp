@@ -219,6 +219,7 @@ public final class MainActivity extends Activity {
             state.equals("Offline") ? MUTED : 0xffff8c9c;
         status.setTextColor(paint);
         mascot.tint=paint;
+        mascot.eyeTint=paint;
         mascot.online=online;
         setLabel(connect,running?"Disconnect":"Connect");
         url.setEnabled(!running); key.setEnabled(!running);
