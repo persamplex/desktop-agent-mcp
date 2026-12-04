@@ -92,6 +92,7 @@ def available():
 class Engine:
     def __init__(self, command=None):
         self.command = command
+        self.headed = False
         self.proc = None
         self.messages = None
         self.next_id = 0
@@ -184,6 +185,11 @@ class Engine:
         command = self.command or engine_command()
         if not command:
             raise RuntimeError("Installed Agent Desktop executable not found")
+        if self.headed:
+            # Mode is chosen only by the local client permission, never by MCP arguments.
+            if command[-1] != 'mcp':
+                raise RuntimeError('Unexpected native engine launcher')
+            command = [*command[:-1], '--headed', 'mcp']
         self.messages = queue.Queue()
         self.proc = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -305,12 +311,15 @@ class Engine:
             return None,{"ok":False,"error":"Foreground changed during preflight; no text sent","inspection":fresh}
         return candidates[0],None
 
-    def execute(self, operation, args, deadline, permitted):
+    def execute(self, operation, args, deadline, permitted, *, headed=None):
         acquired = self.lock.acquire(timeout=max(0, deadline - time.monotonic()))
         if not acquired:
             return {"ok": False, "error": "Native engine busy; do not automatically retry input"}
         try:
             self.check(deadline, permitted)
+            if headed is not None and bool(headed) != self.headed:
+                self.close()  # Invalidate old refs when changing the interaction policy.
+                self.headed = bool(headed)
             if operation == "native_status":
                 return bounded(self.call("desktop_status", {}, deadline, permitted))
             if operation == "native_windows":
@@ -451,5 +460,5 @@ _engine = Engine()
 atexit.register(_engine.close)
 
 
-def execute(operation, args, deadline, permitted):
-    return _engine.execute(operation, args, deadline, permitted)
+def execute(operation, args, deadline, permitted, *, headed=False):
+    return _engine.execute(operation, args, deadline, permitted, headed=headed)
