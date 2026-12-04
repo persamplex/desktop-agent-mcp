@@ -77,3 +77,7 @@ The hub negotiates an event-driven pending WebSocket reply with Android 0.5. Enq
 ### Reflex V4 (Android 0.8)
 
 `android_reflex_chain` runs one explicitly authorized structured chain (1–8 steps, ten-second command deadline) with a single MCP call, optionally owning and closing its task lease. `expect` is required for strict click/type; `require_visible`, `skip_if_visible`, `abort_if_visible` are local guards. Uncertain screen state fails closed. Re-resolve a stale node before dispatch; never retry a dispatched input. A strict scroll must report movement. Results include step timings, conditional skips and a failed-step record with dispatch status. No external API or local LLM. No background actions.
+
+### Android 0.9 page reports
+
+Use `android_page_report` (or `android_snapshot(compact=true)`) for a bounded flat list of observed actionable refs and visible text. The ordinary snapshot retains the full tree by default. `android_click_element` and `android_reflex_chain` return compact inspections by default on 0.9; pass `compact=false` to retain the hierarchy. Reflex chains now request a final inspection by default, including failures when safe. Older clients return their original tree. Plan a bounded chain from the report; do not assume invisible or unscanned elements exist. No additional model or external API is required.

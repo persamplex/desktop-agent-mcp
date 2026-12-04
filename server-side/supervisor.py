@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
+    "android_snapshot", "android_page_report", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
 )
 
 def annotate_device(device):
@@ -394,6 +394,8 @@ def android_status(agent:str)->dict:
             available=[tool for tool in available if tool not in ("android_scroll","android_execute_goal","android_workflows")]
         if not info.get("android_reflex_v4"):
             available.remove("android_reflex_chain")
+        if not info.get("android_page_report"):
+            available.remove("android_page_report")
     return {"ok":True,"device":device["name"],"state":device["state"],"version":info.get("client_version"),
             "control_ready":device["control_ready"],"control_blocker":control_error(device),
             "accessibility_connected":info.get("native_supported") if available else None,
@@ -444,10 +446,29 @@ async def android_screen_info(agent:str)->dict:
     return await android_action(agent,"screen_info",{"label":"Checking Android screen"})
 
 @mcp.tool()
-async def android_snapshot(agent:str,window_id:str="",since_revision:str="")->dict:
-    """Read the Android accessibility tree and fresh element refs. Android 0.5 can return unchanged or subtree patches relative to since_revision. Apply each replacement at its zero-based children path; if a full tree is returned, replace the baseline. Omit since_revision to receive a full tree. Protected windows return an explicit error."""
+async def android_snapshot(agent:str,window_id:str="",since_revision:str="",compact:bool=False)->dict:
+    """Read the Android accessibility tree and fresh element refs. Android 0.5 can return unchanged or subtree patches relative to since_revision. Apply each replacement at its zero-based children path; if a full tree is returned, replace the baseline. Omit since_revision to receive a full tree. Protected windows return an explicit error. On 0.9, use compact=true for a bounded page report instead of the full tree. Full tree remains the default."""
     if len(since_revision)>64: return {"ok":False,"error":"Invalid revision"}
-    return await android_action(agent,"native_snapshot",{"window_id":window_id[:160],"since_revision":since_revision,"label":"Reading Android screen"})
+    result=await android_action(agent,"native_snapshot",{"window_id":window_id[:160],"since_revision":since_revision,"label":"Reading Android screen"})
+    return compact_android_report(result) if compact else result
+
+def compact_android_report(result):
+    # Preserve status, timing, revisions and refs. Older clients fall back
+    # to the original response; no UI content is persisted here.
+    if not isinstance(result,dict): return result
+    out=dict(result)
+    data=result.get("data")
+    if isinstance(data,dict) and isinstance(data.get("page_report"),dict):
+        out["data"]={k:v for k,v in data.items() if k not in ("tree","patches")}
+    inspection=result.get("inspection")
+    if isinstance(inspection,dict):
+        out["inspection"]=compact_android_report(inspection)
+    return out
+
+@mcp.tool()
+async def android_page_report(agent:str,window_id:str="")->dict:
+    """Preferred observation on Android 0.9: one compact page report with actionable refs, visible text, focus, scrollability, truncation and same-window changes. Use this to plan multiple local Reflex steps at once. For full hierarchy use android_snapshot. Older clients return the original tree."""
+    return await android_snapshot(agent,window_id,compact=True)
 
 class AndroidBatchStep(BaseModel):
     op: Literal["click","type","wait","scroll","seek"]
@@ -497,8 +518,8 @@ async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],in
     return await android_action(agent,"android_batch",{"package_id":package_id,"steps":normalized,"inspect_after":inspect_after,"strict_chain":strict_chain,"label":"Running Reflex V4" if strict_chain else "Running Android steps"})
 
 @mcp.tool()
-async def android_reflex_chain(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=False,auto_task:bool=True)->dict:
-    """Preferred Android 0.8 Reflex V4: one call for a bounded 1–8-step explicitly authorized local plan. Supports click/type/wait/scroll/seek. click/type require expect (visible postcondition, not proof of external transaction); optional require_visible stops if prerequisite isn't verified, skip_if_visible skips an already satisfied step, abort_if_visible stops on unexpected state. Unknown conditions stop safely. Re-resolve stale nodes before dispatch, never repeat dispatched input. A scroll must report movement. Returns per-step and failed-step timing. No API/model, no screenshot, no background execution. With auto_task=true, owns a new task and closes it; refuses to take over an active task. Set auto_task=false only inside your own already active task. Existing ten-second command deadline applies."""
+async def android_reflex_chain(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=True,auto_task:bool=True,compact:bool=True)->dict:
+    """Preferred Android Reflex V4/V5: one call for a bounded 1–8-step explicitly authorized local plan. Supports click/type/wait/scroll/seek. click/type require expect (visible postcondition, not proof of external transaction); optional require_visible stops if prerequisite isn't verified, skip_if_visible skips an already satisfied step, abort_if_visible stops on unexpected state. Unknown conditions stop safely. Re-resolve stale nodes before dispatch, never repeat dispatched input. A scroll must report movement. Returns per-step and failed-step timing plus a compact final page report on 0.9 (compact=false retains the full tree). V5 selects safe coordinates before dispatch when native click is unsupported. No API/model, no screenshot, no background execution. With auto_task=true, owns a new task and closes it; refuses to take over an active task. Set auto_task=false only inside your own already active task. Existing ten-second command deadline applies."""
     device,error=android_device(agent)
     if error is not None: return error
     if not device["info"].get("android_reflex_v4"):
@@ -516,9 +537,9 @@ async def android_reflex_chain(agent:str,package_id:str,steps:list[AndroidBatchS
         if tid:
             closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
             result["task_closed"]=bool(closed.get("ok"))
-    result["executor"]="reflex_v4_local"
+    result["executor"]="reflex_v5_local" if device["info"].get("android_reflex_v5") else "reflex_v4_local"
     result["chain_total_ms"]=round((time.monotonic()-started)*1000,1)
-    return result
+    return compact_android_report(result) if compact else result
 
 def workflow_table(db):
     db.execute("CREATE TABLE IF NOT EXISTS android_workflows (agent TEXT NOT NULL, name TEXT NOT NULL, package_id TEXT NOT NULL, steps TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(agent,name))")
@@ -631,12 +652,13 @@ async def android_tap(agent:str,x:int,y:int,package_id:str)->dict:
     return await android_action(agent,"mouse",{"x":x,"y":y,"action":"click","window_title":package_id,"label":"Tapping Android screen"})
 
 @mcp.tool()
-async def android_click_element(agent:str,ref_id:str,window_id:str="",inspect_after:bool=True)->dict:
-    """Tap a fresh Android accessibility ref from android_snapshot. Returns a new tree by default."""
+async def android_click_element(agent:str,ref_id:str,window_id:str="",inspect_after:bool=True,compact:bool=True)->dict:
+    """Tap an observed Android accessibility ref. On 0.9 the client can recover stale refs and select a verified coordinate gesture locally. Returns a compact page report by default when supported, including safe error inspection. Use compact=false for the full tree. Never retry an accepted or uncertain click."""
     if not re.fullmatch(r"a[0-9a-f]{32}",ref_id):
         return {"ok":False,"error_code":"INVALID_REF","error":"Use a fresh Android ref from android_snapshot."}
-    return await android_action(agent,"native_click",{"ref_id":ref_id,"window_id":window_id[:160],
+    result=await android_action(agent,"native_click",{"ref_id":ref_id,"window_id":window_id[:160],
                                 "inspect_after":inspect_after,"label":"Tapping Android element"})
+    return compact_android_report(result) if compact else result
 
 @mcp.tool()
 async def android_focus_element(agent:str,ref_id:str,window_id:str="",inspect_after:bool=True)->dict:

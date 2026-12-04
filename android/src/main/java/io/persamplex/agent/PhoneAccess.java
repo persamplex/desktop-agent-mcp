@@ -19,10 +19,10 @@ public final class PhoneAccess extends AccessibilityService {
     final Map<String,Target> refs = new HashMap<>();
     private HubService snapshotSession;
     private static final class Target {
-        final String window, signature;
+        final String window, signature, identity;
         final List<Integer> path;
-        Target(String window,String signature,List<Integer> path) {
-            this.window=window; this.signature=signature; this.path=new ArrayList<>(path);
+        Target(String window,String signature,String identity,List<Integer> path) {
+            this.window=window; this.signature=signature; this.identity=identity; this.path=new ArrayList<>(path);
         }
     }
     @Override protected void onServiceConnected() { current=this; }
@@ -75,7 +75,7 @@ public final class PhoneAccess extends AccessibilityService {
         String sig=signature(node);
         String ref=reusableRefs.get(refKey(path,sig));
         if (ref==null) ref="a"+UUID.randomUUID().toString().replace("-","");
-        refs.put(ref,new Target(window,sig,path));
+        refs.put(ref,new Target(window,sig,stableIdentity(node),path));
         return ref;
     }
     private String lastUiPackage="";
@@ -167,6 +167,33 @@ public final class PhoneAccess extends AccessibilityService {
         if (name.isEmpty() && node.isEditable()) name=cap(node.getHintText(),240);
         return name;
     }
+    // Semantic identity deliberately excludes geometry. Anonymous wrappers
+    // are recoverable only when one direct visible child supplies their name.
+    private String semanticName(AccessibilityNodeInfo node) {
+        if (sensitive(node)) return "";
+        String name=label(node);
+        if (!name.isEmpty() || !clickable(node) || node.getChildCount()>8) return name;
+        String childName="";
+        for (int i=0;i<node.getChildCount();i++) {
+            AccessibilityNodeInfo child=node.getChild(i);
+            if (child==null) continue;
+            try {
+                if (sensitive(child)) return "";
+                String candidate=child.isVisibleToUser()?label(child):"";
+                if (!candidate.isEmpty()) {
+                    if (!childName.isEmpty()) return "";
+                    childName=candidate;
+                }
+            } finally { child.recycle(); }
+        }
+        return childName;
+    }
+    private String stableIdentity(AccessibilityNodeInfo node) {
+        if (sensitive(node) || node.isEditable()) return "";
+        String name=normalized(semanticName(node));
+        if (name.isEmpty()) return "";
+        return String.valueOf(node.getClassName())+"|"+String.valueOf(node.getViewIdResourceName())+"|"+name;
+    }
     private String normalized(String value) {
         return value.replace('ي','ی').replace('ك','ک').replace('\u200c',' ')
             .replaceAll("[\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]","")
@@ -209,7 +236,7 @@ public final class PhoneAccess extends AccessibilityService {
         budget.visited++;
         if (sensitive(node)) return response("role","protected","name","Protected field");
         Rect bounds=new Rect(); node.getBoundsInScreen(bounds);
-        String name=label(node);
+        String name=semanticName(node);
         boolean visible=node.isVisibleToUser() && !bounds.isEmpty();
         boolean action=visible && actionable(node,name);
         JSONArray children=new JSONArray();
@@ -253,7 +280,7 @@ public final class PhoneAccess extends AccessibilityService {
         boolean safe=!hasSensitiveFocus(root);
         if (same && safe && cacheValid && cachedUiRevision==uiRevision && now-cachedAt<=1500) {
             if (oldRevision.equals(since)) return response("ok",true,"data",response(
-                "window_id",id,"app",foreground(root),"revision",oldRevision,"unchanged",true,"cache_hit",true));
+                "window_id",id,"app",foreground(root),"revision",oldRevision,"unchanged",true,"cache_hit",true,"page_report",cachedData.optJSONObject("page_report")));
             JSONObject data;
             try { data=new JSONObject(cachedData.toString()); data.put("cache_hit",true); }
             catch (JSONException failure) { throw new IllegalStateException(failure); }
@@ -270,6 +297,7 @@ public final class PhoneAccess extends AccessibilityService {
         String revision=UUID.randomUUID().toString();
         JSONObject data=response("window_id",id,"app",foreground(root),"revision",revision,
             "tree",rootData==null?new JSONObject():rootData,"truncated",budget.truncated,"nodes_scanned",budget.visited,"cache_hit",false);
+        try { data.put("page_report",PageReport.build(data,previous)); } catch (JSONException ignored) {}
         cachedData=data; cachedSession=session; cachedUiRevision=uiRevision;
         cachedAt=SystemClock.elapsedRealtime(); cacheValid=safe && !budget.truncated;
         cachedRefKeys=new HashMap<>();
@@ -284,7 +312,7 @@ public final class PhoneAccess extends AccessibilityService {
             if (patches.length()<=80 && patches.toString().length()<data.toString().length()*0.8) {
                 return response("ok",true,"data",response("window_id",id,"app",foreground(root),
                     "revision",revision,"base_revision",oldRevision,"patches",patches,
-                    "unchanged",patches.length()==0,"truncated",false,"nodes_scanned",budget.visited,"cache_hit",false));
+                    "unchanged",patches.length()==0,"truncated",false,"nodes_scanned",budget.visited,"cache_hit",false,"page_report",data.optJSONObject("page_report")));
             }
         }
         return response("ok",true,"data",data);
@@ -471,7 +499,7 @@ public final class PhoneAccess extends AccessibilityService {
     private void deepScan(AccessibilityNodeInfo node,String windowId,String query,int limit,JSONArray out,
                           List<Integer> path,int[] visited,long deadline) {
         if (visited[0]++>=1400 || out.length()>=limit || SystemClock.elapsedRealtime()>=deadline || sensitive(node)) return;
-        String name=label(node);
+        String name=semanticName(node);
         String resourceId=cap(node.getViewIdResourceName(),160);
         String searchable=normalized(name+" "+resourceId);
         boolean actionable=actionable(node,name);
@@ -482,7 +510,7 @@ public final class PhoneAccess extends AccessibilityService {
                 "states",states(node),"bounds",response("x",bounds.left,"y",bounds.top,"width",bounds.width(),"height",bounds.height()));
             if (actionable) {
                 String ref="a"+UUID.randomUUID().toString().replace("-","");
-                refs.put(ref,new Target(windowId,signature(node),path));
+                refs.put(ref,new Target(windowId,signature(node),stableIdentity(node),path));
                 try { match.put("ref_id",ref); }
                 catch (JSONException failure) { throw new IllegalStateException(failure); }
             }
@@ -506,6 +534,147 @@ public final class PhoneAccess extends AccessibilityService {
         finally { if (focus!=null) focus.recycle(); }
     }
 
+    private AccessibilityNodeInfo resolvePath(AccessibilityNodeInfo root,Target target) {
+        AccessibilityNodeInfo node=AccessibilityNodeInfo.obtain(root);
+        for (int index:target.path) {
+            if (node==null) break;
+            AccessibilityNodeInfo child=node.getChild(index);
+            node.recycle(); node=child;
+        }
+        return node;
+    }
+    private boolean validClickNode(AccessibilityNodeInfo node,int windowId) {
+        return node!=null && node.getWindowId()==windowId && !sensitive(node) &&
+            node.isEnabled() && node.isVisibleToUser() && clickable(node);
+    }
+    private void scanIdentity(AccessibilityNodeInfo node,int windowId,String identity,
+                              Rect frame,ScanBudget budget,List<AccessibilityNodeInfo> matches,int depth) {
+        if (matches.size()>1 || budget.exhausted()) return;
+        budget.visited++;
+        if (sensitive(node) || node.getWindowId()!=windowId) return;
+        Rect bounds=new Rect(); node.getBoundsInScreen(bounds);
+        if (depth>2 && !node.isVisibleToUser() && (bounds.isEmpty() || !Rect.intersects(frame,bounds))) return;
+        if (validClickNode(node,windowId) && identity.equals(stableIdentity(node)) && distinctExact(matches,node))
+            matches.add(AccessibilityNodeInfo.obtain(node));
+        if (depth>=48 && node.getChildCount()>0) { budget.truncated=true; return; }
+        for (int i=0;i<node.getChildCount() && matches.size()<2;i++) {
+            if (budget.exhausted()) return;
+            AccessibilityNodeInfo child=node.getChild(i);
+            if (child==null) continue;
+            try { scanIdentity(child,windowId,identity,frame,budget,matches,depth+1); }
+            finally { child.recycle(); }
+        }
+    }
+    private AccessibilityNodeInfo uniqueIdentity(AccessibilityNodeInfo root,String identity,long deadline) {
+        if (identity.isEmpty()) return null;
+        List<AccessibilityNodeInfo> matches=new ArrayList<>();
+        Rect frame=new Rect(); root.getBoundsInScreen(frame);
+        ScanBudget budget=new ScanBudget(deadline,1800);
+        try {
+            scanIdentity(root,root.getWindowId(),identity,frame,budget,matches,0);
+            if (!budget.truncated && matches.size()==1) return AccessibilityNodeInfo.obtain(matches.get(0));
+            return null;
+        } finally { recycleNodes(matches); }
+    }
+    // Coordinates come only from the refreshed, uniquely identified control.
+    // Reject covered points (including IME, overlays and system dialogs).
+    private boolean safeTapPoint(AccessibilityNodeInfo root,AccessibilityNodeInfo node,Rect bounds) {
+        if (!validClickNode(node,root.getWindowId()) || !node.refresh() ||
+            !validClickNode(node,root.getWindowId()) || !sameForeground(root)) return false;
+        Rect frame=new Rect(); root.getBoundsInScreen(frame); node.getBoundsInScreen(bounds);
+        Rect screen=getSystemService(android.view.WindowManager.class).getCurrentWindowMetrics().getBounds();
+        if (bounds.isEmpty() || !frame.contains(bounds) || !screen.contains(bounds)) return false;
+        int x=bounds.centerX(),y=bounds.centerY(),layer=Integer.MIN_VALUE;
+        List<AccessibilityWindowInfo> windows=getWindows();
+        if (windows==null) return false;
+        try {
+            for (AccessibilityWindowInfo w:windows) if (w.getId()==root.getWindowId()) layer=w.getLayer();
+            if (layer==Integer.MIN_VALUE) return false;
+            for (AccessibilityWindowInfo w:windows) {
+                if (w.getId()==root.getWindowId() || w.getLayer()<layer) continue;
+                Rect other=new Rect(); w.getBoundsInScreen(other);
+                if (other.contains(x,y)) return false;
+            }
+            return true;
+        } finally { for (AccessibilityWindowInfo w:windows) w.recycle(); }
+    }
+    private boolean dispatchSafeTap(HubService session,AccessibilityNodeInfo root,AccessibilityNodeInfo node,
+                                    CompletableFuture<JSONObject> result,long deadline,Runnable completed,Runnable cancelled) {
+        Rect bounds=new Rect();
+        String identity=stableIdentity(node),sig=signature(node);
+        if (identity.isEmpty() || !safeTapPoint(root,node,bounds) ||
+            !identity.equals(stableIdentity(node)) || !sig.equals(signature(node)) ||
+            !session.authorized() || result.isDone() || SystemClock.elapsedRealtime()>=deadline-100) return false;
+        Path path=new Path(); path.moveTo(bounds.centerX(),bounds.centerY());
+        invalidateRefs();
+        return dispatchGesture(new GestureDescription.Builder()
+            .addStroke(new GestureDescription.StrokeDescription(path,0,45)).build(),new GestureResultCallback() {
+                @Override public void onCompleted(GestureDescription gesture) { if (!result.isDone()) completed.run(); }
+                @Override public void onCancelled(GestureDescription gesture) { if (!result.isDone()) cancelled.run(); }
+            },main);
+    }
+    private void clickRef(HubService session,AccessibilityNodeInfo root,JSONObject args,
+                          CompletableFuture<JSONObject> result,long expires) {
+        String pkg=foreground(root);
+        Target target=refs.get(args.optString("ref_id"));
+        if (snapshotSession!=session || target==null || !target.window.equals(window(root)) || hasSensitiveFocus(root)) {
+            finishAction(session,args,failure("STALE_REF","Refresh the foreground page; reference is unavailable"),pkg,result,expires); return;
+        }
+        long deadline=Math.min(expires-1200,SystemClock.elapsedRealtime()+1500);
+        AccessibilityNodeInfo node=resolvePath(root,target);
+        boolean recovered=false;
+        try {
+            if (node==null || !node.refresh() || !validClickNode(node,root.getWindowId()) ||
+                !target.signature.equals(signature(node)) || (!target.identity.isEmpty() && !target.identity.equals(stableIdentity(node)))) {
+                if (node!=null) node.recycle();
+                node=null;
+                node=uniqueIdentity(root,target.identity,deadline);
+                recovered=true;
+            }
+            if (!validClickNode(node,root.getWindowId()) || !node.refresh() || !validClickNode(node,root.getWindowId()) ||
+                (!target.identity.isEmpty() && !target.identity.equals(stableIdentity(node))) ||
+                !sameForeground(root) || !session.authorized() || result.isDone() || SystemClock.elapsedRealtime()>=deadline) {
+                finishAction(session,args,failure("TARGET_NOT_VERIFIED","Target changed, is ambiguous, or cannot be verified"),pkg,result,expires); return;
+            }
+            final boolean wasRecovered=recovered;
+            String sig=signature(node),windowId=window(root);
+            long before=uiRevision;
+            boolean nativeSupported=(node.getActions() & AccessibilityNodeInfo.ACTION_CLICK)!=0;
+            if (nativeSupported && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                invalidateRefs();
+                finishAction(session,args,response("ok",true,"action",response("ok",true),"method","accessibility","recovered_ref",wasRecovered),pkg,result,expires);
+                return;
+            }
+            // Wait briefly after explicit native rejection for possible UI
+            // changes. Never repeat an accepted or uncertain gesture.
+            invalidateRefs();
+            awaitUi(pkg,result,() -> recoverCoordinate(session,args,result,expires,deadline,pkg,windowId,
+                target.identity,sig,before,wasRecovered,nativeSupported),120,150);
+        } finally { if (node!=null) node.recycle(); }
+    }
+    private void recoverCoordinate(HubService session,JSONObject args,CompletableFuture<JSONObject> result,
+                                   long expires,long deadline,String pkg,String windowId,String identity,
+                                   String signature,long before,boolean recovered,boolean nativeRejected) {
+        if (result.isDone()) return;
+        AccessibilityNodeInfo root=observationRoot();
+        try {
+            if (root!=null && session.authorized() && current==this && before==uiRevision &&
+                windowId.equals(window(root)) && !protectedWindow(root) && !hasSensitiveFocus(root)) {
+                AccessibilityNodeInfo candidate=uniqueIdentity(root,identity,deadline);
+                try {
+                    if (candidate!=null && before==uiRevision && signature.equals(signature(candidate)) &&
+                        dispatchSafeTap(session,root,candidate,result,deadline,
+                            () -> finishAction(session,args,response("ok",true,"action",response("ok",true),
+                                "method","verified_coordinate","recovered_ref",recovered,
+                                "native_rejected",nativeRejected),pkg,result,expires),
+                            () -> finishAction(session,args,failure("GESTURE_CANCELLED","Coordinate gesture cancelled; not retried"),pkg,result,expires))) return;
+                } finally { if (candidate!=null) candidate.recycle(); }
+            }
+            finishAction(session,args,failure("CLICK_NOT_VERIFIED","Native click unavailable/rejected; safe coordinate fallback could not be verified"),pkg,result,expires);
+        } catch (RuntimeException failure) {
+            finishAction(session,args,failure("CLICK_RECOVERY_FAILED","Coordinate recovery could not be verified"),pkg,result,expires);
+        } finally { if (root!=null) root.recycle(); }
+    }
     private JSONObject mutate(HubService session,AccessibilityNodeInfo root,JSONObject args,String op,long expires) {
         Target target=refs.get(args.optString("ref_id"));
         String expected=args.optString("window_id");
@@ -549,7 +718,7 @@ public final class PhoneAccess extends AccessibilityService {
     // bounded quiet period, and never issue a second click automatically.
     private void finishAction(HubService session,JSONObject args,JSONObject action,
                               String packageId,CompletableFuture<JSONObject> result,long expires) {
-        if (!action.optBoolean("ok") || !args.optBoolean("inspect_after",true)) {
+        if (!args.optBoolean("inspect_after",true) && action.optBoolean("ok")) {
             result.complete(action); return;
         }
         long now=SystemClock.elapsedRealtime();
@@ -573,7 +742,7 @@ public final class PhoneAccess extends AccessibilityService {
         AccessibilityNodeInfo fresh=observationRoot();
         try {
             action.put("inspection",fresh==null ? error("No current window") :
-                protectedWindow(fresh) ? error("Protected window") : snapshot(session,fresh));
+                (protectedWindow(fresh) || hasSensitiveFocus(fresh) || !packageId.equals(foreground(fresh))) ? error("Foreground changed or protected") : snapshot(session,fresh));
             action.put("inspection_state",now>=latest?"deadline":"settled");
             result.complete(action);
         } catch (Exception failure) {
@@ -628,6 +797,7 @@ public final class PhoneAccess extends AccessibilityService {
                     result.complete(app.isEmpty() || foreground(root).equalsIgnoreCase(app)
                         ? snapshot(session,root,args.optString("since_revision")) : error("Requested app is not in the foreground")); break;
                 case "native_click":
+                    clickRef(session,root,args,result,expires); break;
                 case "native_type":
                 case "native_focus":
                 case "native_select":
@@ -719,7 +889,7 @@ public final class PhoneAccess extends AccessibilityService {
         if (node.getWindowId()!=windowId || sensitive(node) ||
             !node.isVisibleToUser() || !node.isEnabled()) return false;
         Rect b=new Rect(); node.getBoundsInScreen(b);
-        return !b.isEmpty() && exactLabel(node,term) &&
+        return !b.isEmpty() && (exactLabel(node,term) || (op.equals("click") && normalized(semanticName(node)).equals(term))) &&
             (!op.equals("click") || clickable(node)) &&
             (!op.equals("type") || node.isEditable());
     }
@@ -809,7 +979,7 @@ public final class PhoneAccess extends AccessibilityService {
         if (strictReflex && !ok && activeReflexStep>0) completed=Math.min(completed,activeReflexStep-1);
         JSONObject out=response("ok",ok,"completed_steps",completed,"results",results);
         try {
-            if (strictReflex) out.put("reflex_version",4);
+            if (strictReflex) out.put("reflex_version",5);
             if (!ok) {
                 out.put("error",reason);
                 if (strictReflex && activeReflexStep>0) out.put("failed_step",response(
@@ -817,10 +987,10 @@ public final class PhoneAccess extends AccessibilityService {
                     "timing",response("elapsed_ms",Math.max(0,SystemClock.elapsedRealtime()-activeReflexStart),
                         "attempts",activeReflexAttempts,"ref_resolutions",activeReflexRecoveries)));
             }
-            if (inspect && session.authorized() && current==this) {
+            if ((inspect || !ok) && session.authorized() && current==this) {
                 AccessibilityNodeInfo root=observationRoot();
                 try {
-                    if (root!=null && !protectedWindow(root) && pkg.equals(foreground(root)))
+                    if (root!=null && !protectedWindow(root) && !hasSensitiveFocus(root) && pkg.equals(foreground(root)))
                         out.put("inspection",snapshot(session,root));
                 } finally { if (root!=null) root.recycle(); }
             }
@@ -993,7 +1163,12 @@ public final class PhoneAccess extends AccessibilityService {
                     }
                     if (fresh && !result.isDone() && SystemClock.elapsedRealtime()<Math.min(until,expires-1100)) {
                         dispatchedInput=true; activeReflexDispatched=true;
-                        accepted=op.equals("click")?node.performAction(AccessibilityNodeInfo.ACTION_CLICK):setText(node,step.optString("text"));
+                        boolean nativeSupported=(node.getActions() & AccessibilityNodeInfo.ACTION_CLICK)!=0;
+                        if (strictReflex && op.equals("click") && !nativeSupported) {
+                            if (dispatchSafeTap(session,root,node,result,Math.min(until,expires-1200),
+                                () -> afterBatchDispatch(session,pkg,steps,i,results,inspect,result,expires,stepStarted,attempts,"verified_coordinate"),
+                                () -> finishBatch(session,pkg,results,inspect,result,false,"Coordinate gesture cancelled; not retried"))) return;
+                        } else accepted=op.equals("click")?node.performAction(AccessibilityNodeInfo.ACTION_CLICK):setText(node,step.optString("text"));
                         invalidateRefs();
                     } else if (!fresh) { recoverable=true; }
                 }
@@ -1012,6 +1187,13 @@ public final class PhoneAccess extends AccessibilityService {
                 dispatchedInput?"Action dispatched but rejected; not retried":found?"Element changed or deadline expired before dispatch":"Exact label not found at step "+(i+1);
             finishBatch(session,pkg,results,inspect,result,false,reason); return;
         }
+        afterBatchDispatch(session,pkg,steps,i,results,inspect,result,expires,stepStarted,attempts,resolver);
+    }
+    private void afterBatchDispatch(HubService session,String pkg,JSONArray steps,int i,JSONArray results,
+                                    boolean inspect,CompletableFuture<JSONObject> result,long expires,long stepStarted,int attempts,String resolver) {
+        if (result.isDone()) return;
+        JSONObject step=steps.optJSONObject(i);
+        String op=step.optString("op"),wanted=step.optString("label"),expect=step.optString("expect");
         long dispatched=SystemClock.elapsedRealtime();
         JSONObject row=response("step",i+1,"op",op,"label",wanted,"action_accepted",true,"verified",op.equals("wait"),"resolver",resolver,
             "timing",reflexTiming(dispatched-stepStarted,attempts+1,0));
