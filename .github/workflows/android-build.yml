@@ -56,7 +56,7 @@ jobs:
             trap 'rm -f "$keystore"' EXIT
             printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$keystore"
             "$sdk_tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 \
-              --ks-key-alias local-agent --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
               --out release-files/DesktopAgentHub-Android.apk \
               "${unsigned[0]}"
             apk=DesktopAgentHub-Android.apk
