@@ -30,6 +30,21 @@ public final class StructuralPolicyTest {
         check(StructuralPolicy.menuSubset(java.util.Arrays.asList("contacts","calls","saved messages","new group"),6,true));
         check(!StructuralPolicy.menuSubset(java.util.Arrays.asList("contacts","calls","saved messages","new group"),9,true));
         check(!StructuralPolicy.menuSubset(java.util.Arrays.asList("search","contacts","calls"),4,true));
+        // The helper must reject untrusted input even when a caller skips normalization.
+        check(!StructuralPolicy.genericNavigation("android.view.View","private chat text",true));
+        check(!StructuralPolicy.genericNavigation("android.widget.ImageView","https://example.com",true));
+        check(!StructuralPolicy.genericNavigation("custom","Saved Messages 5",true));
+        check(!StructuralPolicy.genericNavigation("custom",null,true));
+        check(!StructuralPolicy.genericNavigation(null,"search",true));
+        check(!StructuralPolicy.rowRole(null));
+        check(!StructuralPolicy.menuSubset(null,4,true));
+        check(StructuralPolicy.description("  SeArCh  ").equals("search"));
+        check(StructuralPolicy.description("تنظيمات").equals("تنظیمات"));
+        check(StructuralPolicy.description("search@example.com").isEmpty());
+        check(StructuralPolicy.description("123456").isEmpty());
+        check(!StructuralPolicy.safeResource("account_123456"));
+        check(!StructuralPolicy.genericNavigation("android.widget.EditText","search",true));
+        check(!StructuralPolicy.tabGroup(java.util.Arrays.asList("home","home","search")));
         System.out.println("PASS "+count+" structural policy assertions");
     }
 }
