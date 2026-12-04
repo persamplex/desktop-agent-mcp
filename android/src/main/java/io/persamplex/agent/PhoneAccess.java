@@ -368,10 +368,53 @@ public final class PhoneAccess extends AccessibilityService {
         }catch(JSONException ignored){}
         result.complete(out);
     }
+    private long lastTeachProbe;
+    private final Runnable teachingProbe=()->{
+        Teaching teach=Teaching.get(this);
+        if(teach.scope().isEmpty()||liveBusy||liveAllowed())return;
+        AccessibilityNodeInfo root=observationRoot();
+        if(root==null)return;
+        try{
+            if(!teach.accepts(foreground(root))||protectedWindow(root)||hasSensitiveFocus(root))return;
+            String selected="";
+            for(String tab:Teaching.TABS){
+                List<AccessibilityNodeInfo> nodes=root.findAccessibilityNodeInfosByText(tab);
+                if(nodes==null)continue;
+                try{
+                    for(AccessibilityNodeInfo n:nodes){
+                        if(n==null||sensitive(n)||n.isEditable()||!n.isVisibleToUser()||!n.isSelected()||!normalized(semanticName(n)).equals(normalized(tab)))continue;
+                        if(!selected.isEmpty()&&!selected.equals(tab))return;
+                        selected=tab;
+                    }
+                }finally{for(AccessibilityNodeInfo n:nodes)if(n!=null)n.recycle();}
+            }
+            if(!selected.isEmpty())teach.observe(selected);
+        }catch(RuntimeException ignored){}finally{root.recycle();}
+    };
+    private void teachingEvent(AccessibilityEvent event){
+        Teaching teach=Teaching.get(this);
+        if(teach.scope().isEmpty())return;
+        if(liveBusy||liveAllowed()){teach.stop();return;}
+        String pkg=String.valueOf(event.getPackageName());
+        if(!teach.accepts(pkg)){main.removeCallbacks(teachingProbe);return;}
+        int type=event.getEventType();
+        if(type==AccessibilityEvent.TYPE_VIEW_CLICKED){
+            AccessibilityNodeInfo source=event.getSource();
+            if(source!=null)try{
+                if(!sensitive(source)&&!source.isEditable()&&source.isVisibleToUser())
+                    for(String tab:Teaching.TABS)if(normalized(semanticName(source)).equals(normalized(tab))){teach.click(tab);break;}
+            }finally{source.recycle();}
+            main.removeCallbacks(teachingProbe);main.postDelayed(teachingProbe,120);
+        }else if(type==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED||type==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED||type==AccessibilityEvent.TYPE_VIEW_SELECTED){
+            long now=SystemClock.elapsedRealtime();
+            if(now-lastTeachProbe>=250){lastTeachProbe=now;main.removeCallbacks(teachingProbe);main.postDelayed(teachingProbe,80);}
+        }
+    }
     private String lastUiPackage="";
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event==null || event.getPackageName()==null) return;
         lastUiPackage=event.getPackageName().toString();
+        teachingEvent(event);
         lastUiChange=SystemClock.elapsedRealtime();
         if (!lastUiPackage.equals(getPackageName()) ||
             event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED) uiRevision++;
@@ -392,7 +435,7 @@ public final class PhoneAccess extends AccessibilityService {
             main.postDelayed(pendingUiCheck,Math.max(0,earliestUiCheck-SystemClock.elapsedRealtime()));
         }
     }
-    @Override public void onInterrupt() {}
+    @Override public void onInterrupt() { Teaching.get(this).stop();main.removeCallbacks(teachingProbe); }
     @Override public boolean onUnbind(Intent intent) {
         clearService();
         return super.onUnbind(intent);
@@ -400,6 +443,7 @@ public final class PhoneAccess extends AccessibilityService {
     @Override public void onDestroy() { clearService(); super.onDestroy(); }
     private void clearService() {
         if (current==this) {
+            Teaching.get(this).stop();main.removeCallbacks(teachingProbe);
             stopLive();atlas.clear();current=null;
             HubService hub=HubService.current;
             if (hub!=null) hub.setControl(false);
@@ -413,6 +457,7 @@ public final class PhoneAccess extends AccessibilityService {
         final long[] uiStarted={0};
         final int[] wakes={0};
         main.post(() -> {
+            Teaching.get(this).stop();main.removeCallbacks(teachingProbe);
             clearUiCheck();
             liveBusy=true;
             main.removeCallbacks(liveCapture);liveScheduledAt=0;
@@ -1100,7 +1145,10 @@ public final class PhoneAccess extends AccessibilityService {
                 startBatch(session,args,result,expires);
                 return;
             case "android_atlas_clear":
-                atlas.clear();AdaptiveStats.get(this).clear();result.complete(response("ok",true,"local_memory_cleared",true));return;
+                atlas.clear();AdaptiveStats.get(this).clear();Teaching.get(this).clear();result.complete(response("ok",true,"local_memory_cleared",true));return;
+            case "android_demo_export":
+                JSONArray approved=Teaching.get(this).export(args.optString("package_id"));
+                result.complete(approved==null?failure("TEACHING_NOT_APPROVED","Review and approve a clock demonstration locally first"):response("ok",true,"edges",approved,"hints_only",true));return;
             case "android_browse":
                 new BrowserMission(session,args,result,expires).start();
                 return;

@@ -49,6 +49,15 @@ public final class LearningActivity extends Activity {
             .setMessage("This removes indexer preferences and chart history on this device. Server skills are not affected.")
             .setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{store.clear();load();}).show());
         buttons.addView(refresh,new LinearLayout.LayoutParams(0,dp(45),1));LinearLayout.LayoutParams second=new LinearLayout.LayoutParams(0,dp(45),1);second.leftMargin=dp(8);buttons.addView(reset,second);add(root,buttons,14);
+        Button teach=button("Teach a clock route");
+        teach.setOnClickListener(v->teachClock());add(root,teach,8);
+        Button review=button("Review / stop teaching");
+        review.setOnClickListener(v->reviewTeaching());add(root,review,8);
+        Button forget=button("Clear local demonstrations");
+        forget.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Clear clock demonstrations?")
+            .setMessage("Removes local approved hints and pending examples. Imported hub hints must be cleared separately.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->Teaching.get(this).clear()).show());
+        add(root,forget,14);
         add(root,text("APP",11,MUTED),4);apps=new Spinner(this);apps.setBackground(shape(CARD,8));add(root,apps,12);
         add(root,text("METRIC",11,MUTED),4);metric=new Spinner(this);metric.setBackground(shape(CARD,8));
         metric.setAdapter(adapter(Arrays.asList("Batch · per completed step","Browser · per completed page")));add(root,metric,12);
@@ -57,11 +66,36 @@ public final class LearningActivity extends Activity {
         apps.setOnItemSelectedListener(listen);metric.setOnItemSelectedListener(listen);
         load();
     }
+    private void teachClock(){
+        Teaching t=Teaching.get(this);
+        if(t.pending()){reviewTeaching();return;}
+        if(PhoneAccess.current==null){Toast.makeText(this,"Enable Accessibility first",Toast.LENGTH_SHORT).show();return;}
+        ArrayList<String> packages=new ArrayList<>(),labels=new ArrayList<>();
+        for(String pkg:Teaching.PACKAGES)if(getPackageManager().getLaunchIntentForPackage(pkg)!=null){packages.add(pkg);labels.add(appName(pkg));}
+        if(packages.isEmpty()){Toast.makeText(this,"No supported clock app found",Toast.LENGTH_SHORT).show();return;}
+        new AlertDialog.Builder(this).setTitle("Teach manually · 60 seconds")
+            .setMessage("Choose the clock below, then tap Alarm, Timer, Stopwatch or World clock. Only transitions between these tabs are observed. Nothing is shared until you review and approve. Return to Learning Lab to stop.")
+            .setPositiveButton("Choose clock",(dialog,which)->new AlertDialog.Builder(this).setTitle("Select clock")
+                .setItems(labels.toArray(new String[0]),(d,i)->{
+                    String pkg=packages.get(i);
+                    if(t.start(pkg)){try{startActivity(getPackageManager().getLaunchIntentForPackage(pkg));}
+                    catch(RuntimeException e){t.discard();Toast.makeText(this,"Clock could not be opened",Toast.LENGTH_SHORT).show();}}
+                }).setNegativeButton("Cancel",null).show()).setNegativeButton("Cancel",null).show();
+    }
+    private void reviewTeaching(){
+        Teaching t=Teaching.get(this);t.stop();
+        if(!t.pending()){Toast.makeText(this,"No observed clock transitions",Toast.LENGTH_SHORT).show();return;}
+        new AlertDialog.Builder(this).setTitle("Review teaching hints")
+            .setMessage(t.review()+"\nApprove sharing only these tab transitions with your enrolled hub. They remain unverified until a guarded automated run succeeds.")
+            .setNegativeButton("Discard",(d,w)->t.discard())
+            .setNeutralButton("Later",null)
+            .setPositiveButton("Approve",(d,w)->Toast.makeText(this,"Approved "+t.approve()+" hints",Toast.LENGTH_SHORT).show()).show();
+    }
     private ArrayAdapter<String> adapter(List<String> labels){return new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels){
         @Override public View getView(int p,View old,android.view.ViewGroup parent){TextView t=(TextView)super.getView(p,old,parent);t.setTextColor(TEXT);t.setPadding(dp(12),dp(10),dp(12),dp(10));return t;}
         @Override public View getDropDownView(int p,View old,android.view.ViewGroup parent){TextView t=(TextView)super.getDropDownView(p,old,parent);t.setTextColor(TEXT);t.setBackgroundColor(CARD);return t;}
     };}
-    @Override protected void onResume(){super.onResume();if(store!=null&&apps!=null)load();}
+    @Override protected void onResume(){super.onResume();if(store!=null&&apps!=null){load();Teaching.get(this).stop();}}
     private String appName(String pkg){
         try{return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString();}
         catch(Exception ignored){return pkg;}

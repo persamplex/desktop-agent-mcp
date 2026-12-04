@@ -1,5 +1,6 @@
 """V10 bounded, reusable, verified navigation skills. No private values retained."""
 import json,re,time,hashlib,heapq
+from mental_simulation import simulate
 # Automatic replay limited to benign controls in specifically known apps.
 SAFE={
  "com.android.deskclock":{"alarm","world clock","stopwatch","timer","add clock","search for country or city","back"},
@@ -73,28 +74,47 @@ def entries(c,agent,pkg):
   reliability=(2+good*decay)/(4+(good+bad)*decay)
   out.append({"skill_id":id,"start":decode(src),"goal":decode(dst),"source":src,"target":dst,"steps":steps,"parameters":p,"successes":good,"failures":bad,"mean_ms":round(ms,1),"reliability":round(reliability,3),"cost":round(ms/max(.15,reliability),1),"age_seconds":round(age)})
  return out
-def plan(c,agent,pkg,start,goal,start_selected=False,goal_selected=False,skill_id=""):
+# Human demonstrations are hints, not verified autonomous skills.
+CLOCKS={"com.android.deskclock","com.google.android.deskclock"}
+TABS={"alarm":"Alarm","timer":"Timer","stopwatch":"Stopwatch","world clock":"World clock"}
+def import_demonstrations(c,agent,pkg,edges):
+ if pkg not in CLOCKS or not isinstance(edges,list) or len(edges)>12:raise ValueError("Invalid clock demonstration")
+ clean={}
+ for e in edges:
+  if not isinstance(e,dict):raise ValueError("Invalid demonstration edge")
+  a,b=e.get("from"),e.get("to")
+  if a not in TABS or b not in TABS or a==b:raise ValueError("Invalid clock tab")
+  n,ms=e.get("count"),e.get("mean_ms")
+  if type(n) is not int or not 1<=n<=1000 or type(ms) not in (int,float) or not 1<=ms<=4000:raise ValueError("Invalid demonstration evidence")
+  clean[(a,b)]=(n,ms)
+ c.execute("DELETE FROM learning.demo_edges WHERE agent=? AND package=?",(agent,pkg))
+ for (a,b),(n,ms) in clean.items():
+  c.execute("INSERT INTO learning.demo_edges VALUES(?,?,?,?,?,?,?)",(agent,pkg,a,b,n,ms,time.time()))
+ return len(clean)
+def demo_entries(c,agent,pkg):
+ out=[]
+ for a,b,n,ms in c.execute("SELECT src,dst,seen,mean_ms FROM learning.demo_edges WHERE agent=? AND package=?",(agent,pkg)):
+  if a not in TABS or b not in TABS:continue
+  # Human observations may suggest a route, but never increase verified skill counts.
+  ident="demo-"+hashlib.sha256((pkg+"|"+a+"|"+b).encode()).hexdigest()[:19]
+  out.append({"skill_id":ident,"source":marker(a,True),"target":marker(b,True),"start":decode(marker(a,True)),"goal":decode(marker(b,True)),
+   "steps":[{"op":"click","label":TABS[b],"expect":TABS[b],"expect_selected":True,"require_visible":TABS[a],"require_selected":True,"wait_ms":1800}],
+   "parameters":0,"successes":0,"failures":0,"demonstrations":n,"demonstration_only":True,"mean_ms":max(100,ms),"reliability":0.45})
+ return out
+def plan(c,agent,pkg,start,goal,start_selected=False,goal_selected=False,skill_id="",include_demonstrations=False):
  src=marker(start,start_selected);dst=marker(goal,goal_selected)
  rows=entries(c,agent,pkg)
+ if include_demonstrations and not skill_id:
+  existing={(e["source"],e["target"]) for e in rows}
+  rows += [e for e in demo_entries(c,agent,pkg) if (e["source"],e["target"]) not in existing]
  if skill_id:
-  choices=[x for x in rows if x["skill_id"]==skill_id and x["source"]==src and x["target"]==dst]
-  return {"ok":True,"route":choices,"estimated_ms":choices[0]["mean_ms"],"historical_only":True} if choices else {"ok":False,"error":"Skill does not match the requested start and goal"}
- graph={}
- for row in rows:graph.setdefault(row["source"],[]).append(row)
- seq=0;queue=[(0,0,seq,src,[],{src})];best={}
- while queue:
-  cost,count,_,node,route,visited=heapq.heappop(queue)
-  if node==dst and route:return {"ok":True,"route":route,"estimated_ms":round(sum(x["mean_ms"] for x in route),1),"historical_only":True}
-  if best.get((node,count),float("inf"))<cost:continue
-  for edge in graph.get(node,[]):
-   if edge["parameters"] and (route or edge["target"]!=dst):continue
-   n=count+len(edge["steps"]);nextnode=edge["target"]
-   if n>8 or nextnode in visited:continue
-   nc=cost+edge["cost"]
-   if nc>=best.get((nextnode,n),float("inf")):continue
-   best[(nextnode,n)]=nc;seq+=1
-   heapq.heappush(queue,(nc,n,seq,nextnode,route+[edge],visited|{nextnode}))
- return {"ok":False,"error":"No verified bounded route for this start and goal"}
+  rows=[x for x in rows if x["skill_id"]==skill_id and x["source"]==src and x["target"]==dst]
+ result=simulate(rows,src,dst)
+ if not result["alternatives"]:
+  return {"ok":False,"error":"No bounded route for this start and goal",**result}
+ best=result["alternatives"][0]
+ return {"ok":True,**result,**best}
+
 def mark_failure(c,agent,pkg,route,result):
  # Only score failure against an actually dispatched unverified step in a
  # single known recipe; stale context, permission and timeouts are unknown.

@@ -79,3 +79,6 @@ Local aggregate adaptive resolver policy by app and operation. Native text searc
 
 ### 0.16.1 — navigation polish
 Home and Learning Lab are now two fixed bottom navigation tabs with vector-drawn icons and selected-state styling. Removed the large dashboard button and redundant Back button. The dashboard remains private and existing metrics/learning settings are unchanged. No server update is required.
+
+### 0.17.0 — reviewed human teaching
+Learning Lab includes a 60-second, opt-in clock-tab demonstration. Review and approve aggregate tab transitions locally before importing hints to the hub. Only supported Clock apps and four named tabs are observed. Remote actions stop teaching. No raw screen text, input or screenshots stored. See [architecture](../ARCHITECTURE.md).

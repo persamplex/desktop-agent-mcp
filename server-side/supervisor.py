@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_skill_list", "android_skill_plan", "android_skill_run", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
+    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_skill_list", "android_skill_plan", "android_skill_run", "android_demo_import", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
 )
 
 def annotate_device(device):
@@ -401,6 +401,8 @@ def android_status(agent:str)->dict:
             available.remove("android_page_report")
         if not info.get("android_browse_v6"):
             available.remove("android_browse")
+        if not info.get("android_teaching_v14"):
+            available.remove("android_demo_import")
         if not info.get("android_live_v7"):
             available=[t for t in available if not t.startswith("android_live_")]
         if not info.get("android_atlas_v8"):
@@ -715,8 +717,8 @@ def _train_skill(agent,pkg,recipe,result,elapsed):
         if not c.execute("SELECT 1 FROM task_sessions WHERE agent=? AND expires>?",(agent,time.time())).fetchone():return None
         return ui_skills.train(c,agent,pkg,recipe,result,elapsed)
 
-def _skill_plan(agent,pkg,start,goal,start_selected,goal_selected,skill_id=""):
-    with _remote.db() as c:return ui_skills.plan(c,agent,pkg,start,goal,start_selected,goal_selected,skill_id)
+def _skill_plan(agent,pkg,start,goal,start_selected,goal_selected,skill_id="",include_demonstrations=False):
+    with _remote.db() as c:return ui_skills.plan(c,agent,pkg,start,goal,start_selected,goal_selected,skill_id,include_demonstrations)
 def _skill_entries(agent,pkg):
     with _remote.db() as c:return ui_skills.entries(c,agent,pkg)
 
@@ -729,21 +731,46 @@ async def android_skill_list(agent:str,package_id:str)->dict:
     return {"ok":True,"skills":await asyncio.to_thread(_skill_entries,device["id"],package_id)}
 
 @mcp.tool()
-async def android_skill_plan(agent:str,package_id:str,start:str,goal:str,start_selected:bool=False,goal_selected:bool=False)->dict:
-    """Predict a bounded route using verified skills, actual timings and decayed reliability. Start and goal are explicit known exact markers. Planning does not execute actions. Use $value goal only for a parameterized search-field skill."""
+async def android_skill_plan(agent:str,package_id:str,start:str,goal:str,start_selected:bool=False,goal_selected:bool=False,include_demonstrations:bool=False)->dict:
+    """Simulate up to three distinct bounded routes using verified skills, measured latency and decayed reliability. Confidence is heuristic, not calibrated. Optional include_demonstrations considers explicitly approved clock teaching hints, flagged requires_validation. No actions are executed."""
     device,error=live_device(agent)
     if error is not None:return error
     if package_id not in ui_skills.SAFE or not 1<=len(start)<=100 or not 1<=len(goal)<=100:return {"ok":False,"error":"Invalid supported package or marker"}
-    return await asyncio.to_thread(_skill_plan,device["id"],package_id,start,goal,start_selected,goal_selected)
+    return await asyncio.to_thread(_skill_plan,device["id"],package_id,start,goal,start_selected,goal_selected,"",include_demonstrations)
 
 @mcp.tool()
-async def android_skill_run(agent:str,package_id:str,start:str,goal:str,start_selected:bool=False,goal_selected:bool=False,skill_id:str="",value:str="",auto_task:bool=True,inspect_after:bool=True)->dict:
+async def android_demo_import(agent:str,package_id:str,auto_task:bool=True)->dict:
+    """Import only clock-tab demonstrations explicitly reviewed and approved on the phone for sharing. No screen text or raw events. Hints are not verified skills. User must authorize this import."""
+    device,error=live_device(agent)
+    if error is not None:return error
+    if package_id not in ui_skills.CLOCKS or not device["info"].get("android_teaching_v14"):return {"ok":False,"error":"Install Android 0.17 and approve clock teaching on the phone"}
+    tid=None;result={"ok":False}
+    if auto_task:
+        opened=await agent_task_start(agent,"Import approved teaching hints")
+        if not opened.get("ok"):return opened
+        tid=opened["task_id"]
+    try:
+        result=await android_action(agent,"android_demo_export",{"package_id":package_id,"label":"Importing approved clock hints"})
+        if result.get("ok"):
+            try:
+                with _remote.db() as c:
+                    if not c.execute("SELECT 1 FROM task_sessions WHERE agent=? AND expires>?",(device["id"],time.time())).fetchone():return {"ok":False,"error":"Task expired"}
+                    result={"ok":True,"imported":ui_skills.import_demonstrations(c,device["id"],package_id,result.get("edges")),"hints_only":True}
+            except (ValueError,TypeError):result={"ok":False,"error":"Invalid teaching evidence"}
+    finally:
+        if tid:
+            closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
+            result["task_closed"]=bool(closed.get("ok"))
+    return result
+
+@mcp.tool()
+async def android_skill_run(agent:str,package_id:str,start:str,goal:str,start_selected:bool=False,goal_selected:bool=False,skill_id:str="",value:str="",auto_task:bool=True,inspect_after:bool=True,include_demonstrations:bool=False)->dict:
     """Execute one explicitly user-authorized read/navigation goal using previously verified skills. Resolve a weighted route, validate initial state and each postcondition locally in one bounded Reflex call. No implicit click from fuzzy history, no retry after dispatch, no typed values stored. $value goal requires a new literal search parameter. Requires Android 0.14."""
     device,error=live_device(agent)
     if error is not None:return error
     if not device["info"].get("android_skills_v10"):return {"ok":False,"error":"Install Android 0.14"}
     if package_id not in ui_skills.SAFE or not 1<=len(start)<=100 or not 1<=len(goal)<=100 or (skill_id and not re.fullmatch(r"[a-f0-9]{24}",skill_id)) or len(value)>150:return {"ok":False,"error":"Invalid skill or parameter"}
-    plan=await asyncio.to_thread(_skill_plan,device["id"],package_id,start,goal,start_selected,goal_selected,skill_id)
+    plan=await asyncio.to_thread(_skill_plan,device["id"],package_id,start,goal,start_selected,goal_selected,skill_id,include_demonstrations)
     if not plan.get("ok"):return plan
     route=plan["route"]
     count=sum(x["parameters"] for x in route)
@@ -769,7 +796,7 @@ async def android_skill_run(agent:str,package_id:str,start:str,goal:str,start_se
             recipe=ui_skills.safe_recipe(package_id,[x.model_dump() for x in steps])
             with _remote.db() as c:
                 if c.execute("SELECT 1 FROM task_sessions WHERE agent=? AND expires>?",(device["id"],time.time())).fetchone():
-                    result["learned_skill_id"]=ui_skills.train(c,device["id"],package_id,recipe,result,(time.monotonic()-t0)*1000,replay_ids=[x["skill_id"] for x in route])
+                    result["learned_skill_id"]=ui_skills.train(c,device["id"],package_id,recipe,result,(time.monotonic()-t0)*1000,replay_ids=None if plan.get("requires_validation") else [x["skill_id"] for x in route])
         else:
             with _remote.db() as c:ui_skills.mark_failure(c,device["id"],package_id,route,result)
     finally:
@@ -778,6 +805,8 @@ async def android_skill_run(agent:str,package_id:str,start:str,goal:str,start_se
             result["task_closed"]=bool(closed.get("ok"))
     result["skill_route"]=[x["skill_id"] for x in route]
     result["predicted_ms"]=plan["estimated_ms"]
+    result["simulation"]={k:plan[k] for k in ("heuristic_confidence","risk_adjusted_cost","step_count","requires_validation","expanded_states","confidence_is_heuristic")}
+    result["alternative_count"]=len(plan["alternatives"])
     result["skill_total_ms"]=round((time.monotonic()-t0)*1000,1)
     return result
 

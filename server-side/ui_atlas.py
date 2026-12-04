@@ -9,6 +9,8 @@ def init(c):
     c.execute("CREATE TABLE IF NOT EXISTS learning.atlas_scores(agent TEXT,package TEXT,key TEXT,verified INTEGER,accepted INTEGER,rejected INTEGER,postcondition_seen INTEGER,not_verified INTEGER,unknown INTEGER,stamp REAL,PRIMARY KEY(agent,package,key))")
     now=time.time()
     c.execute("CREATE TABLE IF NOT EXISTS learning.skills(agent TEXT,package TEXT,id TEXT,source TEXT,target TEXT,steps TEXT,param_count INTEGER,good INTEGER,bad INTEGER,mean_ms REAL,stamp REAL,PRIMARY KEY(agent,package,id))")
+    c.execute("CREATE TABLE IF NOT EXISTS learning.demo_edges(agent TEXT,package TEXT,src TEXT,dst TEXT,seen INTEGER,mean_ms REAL,stamp REAL,PRIMARY KEY(agent,package,src,dst))")
+    c.execute("DELETE FROM learning.demo_edges WHERE stamp<?",(now-30*86400,))
     c.execute("DELETE FROM learning.skills WHERE stamp<?",(now-30*86400,))
     c.execute("DELETE FROM learning.atlas_scores WHERE stamp<?",(now-30*86400,))
     c.execute("DELETE FROM atlas_consent WHERE NOT EXISTS(SELECT 1 FROM live_ui l WHERE l.agent=atlas_consent.agent AND l.id=atlas_consent.stream AND l.expires>?)",(now,))
@@ -94,9 +96,9 @@ def scores(c,agent,package):
 
 def clear(c,agent,package=""):
     if package:
-        for table in ("learning.atlas_states","learning.atlas_edges","atlas_consent","learning.atlas_scores","learning.skills"):c.execute("DELETE FROM "+table+" WHERE agent=? AND package=?",(agent,package))
+        for table in ("learning.atlas_states","learning.atlas_edges","atlas_consent","learning.atlas_scores","learning.skills","learning.demo_edges"):c.execute("DELETE FROM "+table+" WHERE agent=? AND package=?",(agent,package))
     else:
-        for table in ("learning.atlas_states","learning.atlas_edges","atlas_consent","learning.atlas_scores","learning.skills"):c.execute("DELETE FROM "+table+" WHERE agent=?",(agent,))
+        for table in ("learning.atlas_states","learning.atlas_edges","atlas_consent","learning.atlas_scores","learning.skills","learning.demo_edges"):c.execute("DELETE FROM "+table+" WHERE agent=?",(agent,))
 def norm(s):
     return " ".join(unicodedata.normalize("NFKC",s).casefold().replace("ي","ی").replace("ك","ک").replace("\u200c"," ").split())
 ALIASES={"جستجو":"search","جست وجو":"search","بازگشت":"back","تنظیمات":"settings","بستن":"close","ساعت جهانی":"world clock","کرنومتر":"stopwatch","تایمر":"timer","پاک کردن":"clear","جمع":"plus","مساوی":"equals","منو":"menu","شروع":"start","توقف":"stop"}

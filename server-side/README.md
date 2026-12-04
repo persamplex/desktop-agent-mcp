@@ -104,3 +104,6 @@ A successful exact replay of previously verified guarded recipes is eligible for
 
 ### 0.15.0 local browser recovery
 `android_browse` supports `allow_partial` per explicitly public page, with a nonempty `expected_text` and compatible V12 client. Default is false. Fast/deep strategy switching is automatic. Partial results are flagged `ok=false`, `url_verified=false` and include reasons and elapsed times. No automated interaction on uncertain pages. Existing callers and clients remain compatible.
+
+### 0.17 — mental simulation
+`android_skill_plan` ranks up to three distinct bounded routes by latency and heuristic reliability; `android_skill_run` executes the best authorized route. `android_demo_import` imports reviewed local clock hints, excluded from default plans. `include_demonstrations=true` enables explicitly requested candidate validation; fresh transition evidence is necessary for promotion. See [architecture](../ARCHITECTURE.md) for boundaries and tests.
