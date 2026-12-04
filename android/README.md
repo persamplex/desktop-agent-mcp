@@ -19,6 +19,6 @@ See [server-side setup](../server-side/README.md#android-tools-and-mcpjungle) fo
 
 Android source changes on main trigger the Android build workflow. Download the APK and checksum from the DesktopAgentHub-Android artifact. Pull requests also build a debug APK.
 
-A main-branch build publishes an upgrade-compatible release when ANDROID_KEYSTORE_B64 and ANDROID_KEYSTORE_PASSWORD are configured as Actions secrets. Use the existing PKCS12 release key with alias local-agent. Without both secrets the workflow provides a debug artifact with a separate signing identity. It cannot update a production-signed installation.
+A main-branch build publishes an upgrade-compatible release when ANDROID_KEYSTORE_B64 and ANDROID_KEYSTORE_PASSWORD are configured as Actions secrets. Use the existing PKCS12 release key with alias local-agent. Without both secrets the workflow provides a debug artifact with a separate signing identity. The debug APK installs alongside the production app with a separate package ID.
 
 Call agent_task_start before using control tools and agent_task_end afterward. The floating island shows the active task between commands. Use android_observe for the accessibility pass, a refreshed deeper scan, and then an optional screenshot of the same foreground window.

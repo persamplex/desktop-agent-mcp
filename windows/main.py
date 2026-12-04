@@ -683,7 +683,8 @@ class Window(ConnectionWindow):
         if self.preview_active: return
         mode,color=self.island_mode()
         if self.task_label:
-            if self.island.activity_label!=self.task_label or not self.island.active or not self.island.isVisible():
+            if (self.island.activity_label!=self.task_label or self.island.activity_kind!='thinking'
+                or not self.island.active or not self.island.isVisible()):
                 self.idle_timer.stop(); self.idle=False
                 self.island.activity_kind='thinking'; self.island.activity_label=self.task_label
                 self.island.update_state('PREVIEW | Thinking',color,360)

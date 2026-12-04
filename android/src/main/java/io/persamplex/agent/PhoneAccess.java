@@ -93,7 +93,7 @@ public final class PhoneAccess extends AccessibilityService {
         if (!node.isEnabled()) states.put("disabled");
         String name=cap(node.getText(),240);
         if (name.isEmpty()) name=cap(node.getContentDescription(),240);
-        JSONObject data=response("role",cap(node.getClassName(),120),"name",name,"states",states,
+        JSONObject data=response("role",cap(node.getClassName(),120),"name",name,"states",states,"visible",node.isVisibleToUser(),
             "bounds",response("x",bounds.left,"y",bounds.top,"width",bounds.width(),"height",bounds.height()));
         try {
             if (node.isVisibleToUser() && node.isEnabled() && (node.isClickable() || node.isEditable())) {
@@ -134,7 +134,8 @@ public final class PhoneAccess extends AccessibilityService {
     private void collectMatches(JSONObject node,String term,int limit,JSONArray out) {
         if (node==null || out.length()>=limit) return;
         String name=node.optString("name");
-        if (!node.optString("role").equals("protected") && name.toLowerCase(Locale.ROOT).contains(term)) {
+        if (node.optBoolean("visible") && !node.optString("role").equals("protected")
+            && name.toLowerCase(Locale.ROOT).contains(term)) {
             JSONObject match=response("name",name,"role",node.optString("role"),"bounds",node.optJSONObject("bounds"),
                 "states",node.optJSONArray("states"));
             try {
@@ -214,8 +215,9 @@ public final class PhoneAccess extends AccessibilityService {
         if (children==null) return false;
         for (int i=0;i<children.length();i++) {
             JSONObject child=children.optJSONObject(i);
-            if (!child.optString("role").equals("protected") && child.optJSONObject("bounds")!=null &&
-                (child.has("ref_id") || !child.optString("name").isEmpty() || hasObservableChild(child))) return true;
+            if (child.optString("role").equals("protected")) continue;
+            if (child.optBoolean("visible") && (child.has("ref_id") || !child.optString("name").isEmpty())) return true;
+            if (hasObservableChild(child)) return true;
         }
         return false;
     }
