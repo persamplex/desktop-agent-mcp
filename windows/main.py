@@ -374,7 +374,7 @@ class ToggleSwitch(QCheckBox):
 class Window(ConnectionWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Desktop Agent Hub | 0.23')
+        self.setWindowTitle('Desktop Agent Hub | 0.24')
         self.prefs=settings('Connection')
         self._quitting=False
         self.setStyleSheet('')
@@ -475,11 +475,15 @@ class Window(ConnectionWindow):
         self.terminal_checkbox=ToggleSwitch('Full CMD access',trailing=True)
         self.terminal_checkbox.setToolTip('Allows full CMD command execution as your Windows account. Trusted administrators can read, modify or delete data and run programs. Saved for this server and device.')
         permission_layout.addWidget(self.terminal_checkbox)
+        self.headed_checkbox=ToggleSwitch('Physical focus / headed control',trailing=True)
+        self.headed_checkbox.setToolTip('Allow native UI focus changes and physical pointer/keyboard input on this device. Off by default; local permission only.')
+        permission_layout.addWidget(self.headed_checkbox)
         self.layout().addWidget(permission_card)
         self.restore_permissions()
         self.remote_checkbox.toggled.connect(self.set_remote_enabled)
         self.file_checkbox.toggled.connect(self.set_file_enabled)
         self.terminal_checkbox.toggled.connect(self.set_terminal_enabled)
+        self.headed_checkbox.toggled.connect(self.set_headed_enabled)
         self.url.textEdited.connect(self.revoke_permissions)
         self.key.textEdited.connect(self.revoke_permissions)
         self.events.action.connect(self.remote_action)
@@ -570,14 +574,21 @@ class Window(ConnectionWindow):
         self.terminal_enabled=bool(self.remote_enabled and self.prefs.value('full_terminal_permission',False,type=bool))
         self.terminal_checkbox.setEnabled(self.remote_enabled)
         self.terminal_checkbox.setChecked(self.terminal_enabled)
+        self.headed_enabled=bool(self.remote_enabled and self.prefs.value('headed_permission',False,type=bool))
+        self.headed_checkbox.setEnabled(self.remote_enabled)
+        self.headed_checkbox.setChecked(self.headed_enabled)
     def persist_permissions(self):
         identity=self.permission_identity()
         self.prefs.setValue('permission_identity',identity)
         self.prefs.setValue('remote_permission',bool(identity and self.remote_enabled))
         self.prefs.setValue('file_permission',bool(identity and self.remote_enabled and self.file_enabled))
         self.prefs.setValue('full_terminal_permission',bool(identity and self.remote_enabled and self.terminal_enabled))
+        self.prefs.setValue('headed_permission',bool(identity and self.remote_enabled and self.headed_enabled))
         self.prefs.sync()
     def revoke_permissions(self,*_):
+        self.headed_checkbox.setChecked(False)
+        self.headed_enabled=False
+        self.headed_checkbox.setEnabled(False)
         self.terminal_checkbox.setChecked(False)
         self.file_checkbox.setChecked(False)
         self.remote_checkbox.setChecked(False)
@@ -587,6 +598,7 @@ class Window(ConnectionWindow):
         self.prefs.setValue('remote_permission',False)
         self.prefs.setValue('file_permission',False)
         self.prefs.setValue('full_terminal_permission',False)
+        self.prefs.setValue('headed_permission',False)
         self.prefs.sync()
         self.wake_connection()
     def save_preferences(self,*_):
@@ -707,7 +719,10 @@ class Window(ConnectionWindow):
             return
         self.file_checkbox.setEnabled(self.remote_enabled)
         self.terminal_checkbox.setEnabled(self.remote_enabled)
+        self.headed_checkbox.setEnabled(self.remote_enabled)
         if not self.remote_enabled:
+            self.headed_checkbox.setChecked(False)
+            self.headed_enabled=False
             self.file_checkbox.setChecked(False)
             self.terminal_checkbox.setChecked(False)
         self.persist_permissions()
@@ -725,6 +740,17 @@ class Window(ConnectionWindow):
                 self.terminal_checkbox.setChecked(False)
                 return
         self.terminal_enabled=bool(enabled and self.remote_enabled and self.permission_identity())
+        self.persist_permissions()
+        self.wake_connection()
+    def set_headed_enabled(self,enabled):
+        if enabled and not self.headed_enabled:
+            accepted=QMessageBox.question(self,'Allow physical focus and input?',
+                'Native control may now move the pointer, change keyboard focus and deliver physical input in the active Windows session. Enable only for a trusted gateway. You can revoke this permission at any time.',
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+            if accepted!=QMessageBox.StandardButton.Yes:
+                self.headed_checkbox.setChecked(False)
+                return
+        self.headed_enabled=bool(enabled and self.remote_enabled and self.permission_identity())
         self.persist_permissions()
         self.wake_connection()
     def record_activity(self,text):
@@ -779,7 +805,8 @@ class Window(ConnectionWindow):
             elif operation.startswith('native_'):
                 def native_worker():
                     try:
-                        result=__import__('native_actions').execute(operation,args,deadline-.25,lambda: bool(self.remote_enabled and not self.stop_event.is_set()))
+                        headed=bool(self.headed_enabled)
+                        result=__import__('native_actions').execute(operation,args,deadline-.25,lambda: bool(self.remote_enabled and not self.stop_event.is_set() and headed==self.headed_enabled),headed=headed)
                     except Exception as e:
                         result={'ok':False,'error':str(e)[:200]}
                     self.submit_action_result({'id':jid,'result':result})
