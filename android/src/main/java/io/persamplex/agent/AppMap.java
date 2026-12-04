@@ -64,9 +64,9 @@ final class AppMap {
         prune();
     }
     static String norm(CharSequence t){
-        if(t==null)return "";
+        if(t==null||t.length()>100)return "";
         String s=t.toString().trim().toLowerCase(Locale.ROOT).replace('ي','ی').replace('ك','ک').replace('\u200c',' ').replaceAll("\\s+"," ");
-        return NAV.contains(s)?s:"";
+        return NAV.contains(s)?s:StructuralPolicy.description(s);
     }
     static boolean allowedPackage(String p){
         if(p==null||!p.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")||p.length()>255)return false;
@@ -115,9 +115,10 @@ final class AppMap {
     synchronized void flush(boolean force){if(!dirty)return;if(!force&&SystemClock.elapsedRealtime()-lastWrite<8000){if(!writer.hasCallbacks(writeLater))writer.postDelayed(writeLater,8000);return;}writer.removeCallbacks(writeLater);lastWrite=SystemClock.elapsedRealtime();prefs.edit().putString("maps",apps.toString()).apply();dirty=false;}
 
     static final class Node {
-        final String key,label,role,parent,resource;final boolean click,selected;
-        Node(String k,String l,String r,String p,String id,boolean c,boolean s){key=k;label=l;role=r;parent=p;resource=id;click=c;selected=s;}
-        JSONObject json(){return HubService.object("id",key,"label",label,"role",role,"parent",parent,"resource_key",resource,"clickable",click,"selected",selected);}
+        final String key,label,role,parent,resource;final boolean click,selected;final String kind;
+        Node(String k,String l,String r,String p,String id,boolean c,boolean s){this(k,l,r,p,id,c,s,"native");}
+        Node(String k,String l,String r,String p,String id,boolean c,boolean s,String kind){key=k;label=l;role=r;parent=p;resource=id;click=c;selected=s;this.kind=kind;}
+        JSONObject json(){return HubService.object("id",key,"label",label,"role",role,"parent",parent,"resource_key",resource,"clickable",click,"selected",selected,"kind",kind);}
     }
     static final class Frame implements AutoCloseable {
         final String pkg;final int window;final Map<String,Node> nodes=new TreeMap<>();
@@ -189,6 +190,74 @@ final class AppMap {
     private static boolean anchor(AccessibilityNodeInfo n,String pkg){
         String id=n.getViewIdResourceName();return id!=null&&id.startsWith(pkg+":id/")&&(ANCHORS.contains(id.substring(pkg.length()+4))||EXTRA_ANCHORS.contains(id.substring(pkg.length()+4)));
     }
+    private static boolean contentBranch(AccessibilityNodeInfo n,String pkg){
+        String raw=String.valueOf(n.getClassName()).toLowerCase(Locale.ROOT);
+        String id=n.getViewIdResourceName(),suffix=id!=null&&id.startsWith(pkg+":id/")?id.substring(pkg.length()+4).toLowerCase(Locale.ROOT):"";
+        return n.isEditable()||sensitive(n)||raw.contains("webview")||raw.contains("webkit")||
+            (!StructuralPolicy.safeResource(suffix)&&suffix.matches(".*(conversation|message|chat_list|feed|timeline|web_content|webview|compositor|account|credential|password|suggestion|autocomplete|history_list|bookmark_list|download_list|profile|contact|notification|payment|address_list).*"));
+    }
+    private static final class RowEvidence {
+        String label="";boolean bad;int visited;
+        void label(CharSequence text){
+            if(text==null||text.length()==0)return;
+            String value=StructuralPolicy.description(text);
+            if(value.isEmpty()||(!label.isEmpty()&&!label.equals(value)))bad=true;
+            else label=value;
+        }
+    }
+    private static void rowEvidence(AccessibilityNodeInfo n,String pkg,int window,int depth,long deadline,RowEvidence result){
+        if(result.bad)return;
+        if(++result.visited>12||depth>3||SystemClock.elapsedRealtime()>=deadline||n.getWindowId()!=window||
+            !pkg.equals(String.valueOf(n.getPackageName()))||!n.isVisibleToUser()||contentBranch(n,pkg)||n.isScrollable()){
+            result.bad=true;return;
+        }
+        String raw=String.valueOf(n.getClassName()).toLowerCase(Locale.ROOT);
+        if(raw.contains("recyclerview")||raw.contains("listview")||raw.contains("scrollview")||raw.contains("viewpager")||raw.contains("gridview")||
+            (depth>0&&n.isClickable())){result.bad=true;return;}
+        result.label(n.getContentDescription());result.label(n.getText());
+        int count=n.getChildCount();
+        if(count>6){result.bad=true;return;}
+        for(int i=0;i<count&&!result.bad;i++){
+            AccessibilityNodeInfo child=n.getChild(i);if(child==null){result.bad=true;break;}
+            try{rowEvidence(child,pkg,window,depth+1,deadline,result);}finally{child.recycle();}
+        }
+    }
+    private static String rowLabel(AccessibilityNodeInfo row,String pkg,int window,long deadline){
+        if(!row.isEnabled()||!row.isClickable()||!StructuralPolicy.rowRole(role(row)))return "";
+        RowEvidence result=new RowEvidence();rowEvidence(row,pkg,window,0,deadline,result);
+        return result.bad?"":result.label;
+    }
+    // A group of fixed navigation siblings is an advisory structural anchor.
+    // Unknown/ambiguous rows never enter the graph; no positional IDs.
+    private static boolean collectGroup(AccessibilityNodeInfo n,Frame f,String parent,String ancestry,long deadline,boolean scroll){
+        if(contentBranch(n,f.pkg)||n.isClickable()||n.getChildCount()<3||n.getChildCount()>12)return false;
+        String r=role(n);
+        if(scroll&&!r.equals("android.widget.ScrollView"))return false;
+        if(!scroll&&!(r.equals("android.widget.FrameLayout")||r.equals("android.widget.LinearLayout")||r.equals("android.widget.RelativeLayout")||r.equals("android.view.View")||r.equals("custom")))return false;
+        List<AccessibilityNodeInfo> rows=new ArrayList<>();List<String> labels=new ArrayList<>();
+        try{
+            for(int i=0;i<n.getChildCount();i++){
+                if(SystemClock.elapsedRealtime()>=deadline)return false;
+                AccessibilityNodeInfo child=n.getChild(i);if(child==null)return false;
+                rows.add(child);String label=rowLabel(child,f.pkg,f.window,deadline);
+                if(label.isEmpty())return false;
+                labels.add(label);
+            }
+            boolean menu=StructuralPolicy.menuGroup(labels,scroll);
+            boolean tabs=!scroll&&StructuralPolicy.tabGroup(labels);
+            if(!menu&&!tabs)return false;
+            String kind=menu?"menu_group":"tab_group";
+            List<String> sorted=new ArrayList<>(labels);Collections.sort(sorted);
+            String key=UiAtlas.digest(f.pkg+"|"+parent+"|"+ancestry+"|"+r+"|"+kind+"|"+String.join("|",sorted));
+            f.add(new Node(key,"",r,parent,"",false,false,kind),n);
+            for(int i=0;i<rows.size();i++){
+                AccessibilityNodeInfo child=rows.get(i);String label=labels.get(i),role=role(child),resource=resource(child,f.pkg);
+                String childKey=UiAtlas.digest(f.pkg+"|"+key+"|"+role+"|"+resource+"|"+label);
+                f.add(new Node(childKey,label,role,key,resource,true,child.isSelected(),"inferred_row"),child);
+            }
+            return true;
+        }finally{for(AccessibilityNodeInfo row:rows)row.recycle();}
+    }
     private static boolean clock(String pkg){return pkg.equals("com.android.deskclock")||pkg.equals("com.google.android.deskclock");}
     private static boolean clockTab(String label){return Arrays.asList("alarm","timer","stopwatch","world clock").contains(label);}
     private static final class ScanItem {
@@ -215,7 +284,14 @@ final class AppMap {
         if(depth>26){f.incomplete=true;return;}
         if(n.getWindowId()!=f.window||!f.pkg.equals(String.valueOf(n.getPackageName()))||sensitive(n)||!n.isVisibleToUser())return;
         String r=role(n);
-        if(excludedBranch(n,f.pkg,r))return;
+        boolean excluded=excludedBranch(n,f.pkg,r);
+        // Keep the existing native Chrome menu exception. For unknown
+        // ScrollViews require all rows to meet the strict menu signature.
+        if(excluded){
+            if(r.equals("android.widget.ScrollView")&&!chrome(f.pkg))collectGroup(n,f,parent,ancestry,Math.min(deadline,SystemClock.elapsedRealtime()+45),true);
+            return;
+        }
+        if(!chrome(f.pkg)&&collectGroup(n,f,parent,ancestry,Math.min(deadline,SystemClock.elapsedRealtime()+35),false))return;
         String id=resource(n,f.pkg),label=safeLabel(n);
         String rawId=n.getViewIdResourceName(),suffix=rawId!=null&&rawId.startsWith(f.pkg+":id/")?rawId.substring(f.pkg.length()+4):"";
         String fixed=StructuralPolicy.resourceLabel(suffix),description=StructuralPolicy.description(n.getContentDescription());
@@ -234,11 +310,17 @@ final class AppMap {
         // new replay permissions. Known static IDs cover unlabeled icon tabs.
         boolean control=click&&!label.isEmpty()&&((nativeControl||r.equals("android.view.View")||r.equals("android.widget.ImageView"))&&
             (!id.isEmpty()||trusted||clock(f.pkg)&&clockTab(label))||generic||(!fixed.isEmpty()&&n.getChildCount()==0));
+        boolean inferred=false;
+        if(!control&&click&&!chrome(f.pkg)&&StructuralPolicy.rowRole(r)&&n.getChildCount()>0&&n.getChildCount()<=6){
+            String candidate=rowLabel(n,f.pkg,f.window,Math.min(deadline,SystemClock.elapsedRealtime()+25));
+            if(!candidate.isEmpty()&&(StructuralPolicy.menuLabel(candidate)||StructuralPolicy.tabLabel(candidate)||candidate.equals("new message")||candidate.equals("new chat"))){label=candidate;control=true;inferred=true;}
+        }
         String next=parent,chain=ancestry;
         if(container||control){
             String key=UiAtlas.digest(f.pkg+"|"+parent+"|"+ancestry+"|"+r+"|"+id+"|"+(control?label:""));
-            f.add(new Node(key,control?label:"",r,parent,id,control,control&&n.isSelected()),n);
+            f.add(new Node(key,control?label:"",r,parent,id,control,control&&n.isSelected(),inferred?"inferred_row":"native"),n);
             next=key;chain="";
+            if(inferred)return;
         }else if(!r.equals("custom")){chain=ancestry+"/"+r;if(chain.length()>200)chain=chain.substring(chain.length()-200);}
         // Breadth-first traversal finds toolbar and bottom tabs before
         // expensive nested content. On an oversized container, sample both
@@ -295,7 +377,7 @@ final class AppMap {
         }
         if(visit||clock-pendingAt>4000){pendingKey="";pendingFrom="";}
         put(a,"stamp",stamp);put(a,"states",states);put(a,"edges",edges);
-        previousPkg=f.pkg;previousState=f.id;previousWindow=f.window;
+        previousPkg=f.pkg;previousState=f.id;previousWindow=f.window;previousAt=clock;
         trim(states,MAX_STATES);trim(edges,MAX_EDGES);trim(apps,MAX_APPS);
         // Remove dangling edges immediately, and expire old/incompatible maps.
         for(String e:keys(edges)){JSONObject r=obj(edges,e);if(!states.has(r.optString("from"))||!states.has(r.optString("to")))edges.remove(e);}
@@ -318,12 +400,14 @@ final class AppMap {
         String label=safeLabel(source),r=role(source),resource=resource(source,pkg);
         String rawId=source.getViewIdResourceName(),suffix=rawId!=null&&rawId.startsWith(pkg+":id/")?rawId.substring(pkg.length()+4):"";
         String fixed=StructuralPolicy.resourceLabel(suffix);if(label.isEmpty()){String description=StructuralPolicy.description(source.getContentDescription());label=description.isEmpty()?fixed:description;}
+        if(label.isEmpty()&&StructuralPolicy.rowRole(r))label=rowLabel(source,pkg,source.getWindowId(),SystemClock.elapsedRealtime()+30);
         if(label.isEmpty())return;
         JSONObject nodes=obj(obj(obj(obj(apps,pkg),"states"),previousState),"nodes");
         String match="";
         for(String k:keys(nodes)){
             JSONObject n=obj(nodes,k);
             if(n.optBoolean("clickable")&&label.equals(n.optString("label"))&&r.equals(n.optString("role"))&&resource.equals(n.optString("resource_key"))){
+                if(n.optString("kind").equals("inferred_row")&&!label.equals(rowLabel(source,pkg,source.getWindowId(),SystemClock.elapsedRealtime()+25)))continue;
                 if(!match.isEmpty())return;match=k;
             }
         }
@@ -336,7 +420,7 @@ final class AppMap {
         List<String> anchors=new ArrayList<>();
         for(String k:keys(nodes)){
             JSONObject n=obj(nodes,k);String label=n.optString("label");
-            if(!n.optBoolean("clickable")&&!n.optString("resource_key").isEmpty()||n.optBoolean("selected")||
+            if(!n.optBoolean("clickable")&&(!n.optString("resource_key").isEmpty()||n.optString("kind").endsWith("_group"))||n.optBoolean("selected")||
                 Arrays.asList("customize and control google chrome","new tab","history","downloads","bookmarks","open the home page","navigation menu","menu").contains(label))
                 anchors.add(k+":"+n.optBoolean("selected"));
         }
@@ -360,7 +444,7 @@ final class AppMap {
         for(String s:keys(states)){JSONObject st=obj(states,s),ns=obj(st,"nodes");int n=st.optInt("seen");total+=n;String family=(st.optBoolean("partial")?"partial:":"")+family(ns);familyTotals.put(family,familyTotals.getOrDefault(family,0)+n);Map<String,Integer> counts=familyNodes.computeIfAbsent(family,k->new HashMap<>());for(String k:keys(ns)){int seen=obj(ns,k).optInt("seen");occurrences.put(k,occurrences.getOrDefault(k,0)+seen);counts.put(k,counts.getOrDefault(k,0)+seen);}}
         for(String s:keys(states)){
             JSONObject st=obj(states,s),ns=obj(st,"nodes");JSONArray nn=new JSONArray();int visits=st.optInt("seen");String family=(st.optBoolean("partial")?"partial:":"")+family(ns);int familyTotal=familyTotals.getOrDefault(family,visits);Map<String,Integer> counts=familyNodes.get(family);
-            for(String k:keys(ns)){JSONObject n=obj(ns,k);try{JSONObject copy=new JSONObject(n.toString());put(copy,"state_support",confidence(n.optInt("seen"),visits));put(copy,"global_support",confidence(occurrences.getOrDefault(k,0),total));double support=confidence(counts.getOrDefault(k,0),familyTotal);put(copy,"context_support",support);put(copy,"stable",!st.optBoolean("partial")&&visits>=2&&n.optInt("seen")>=2&&support>=.60);nn.put(copy);}catch(JSONException ignored){}}
+            for(String k:keys(ns)){JSONObject n=obj(ns,k);try{JSONObject copy=new JSONObject(n.toString());put(copy,"state_support",confidence(n.optInt("seen"),visits));put(copy,"global_support",confidence(occurrences.getOrDefault(k,0),total));double support=confidence(counts.getOrDefault(k,0),familyTotal);put(copy,"context_support",support);put(copy,"stable",!st.optBoolean("partial")&&visits>=2&&n.optInt("seen")>=2&&support>=.60);put(copy,"advisory_only",n.optString("kind").equals("inferred_row"));nn.put(copy);}catch(JSONException ignored){}}
             ss.put(HubService.object("id",s,"context_family",family,"visits",visits,"nodes",nn,"partial",st.optBoolean("partial"),"stable",!st.optBoolean("partial")&&visits>=2));
         }
         for(String k:keys(edges)){JSONObject e=obj(edges,k);int competing=0;for(String other:keys(edges)){JSONObject o=obj(edges,other);if(o.optString("from").equals(e.optString("from"))&&o.optString("action").equals(e.optString("action")))competing+=o.optInt("seen")+o.optInt("verified");}
@@ -372,7 +456,7 @@ final class AppMap {
     synchronized boolean canStep(String pkg,String from,String action,String to){
         if(!eligible(pkg)||!sharing())return false;
         prune();JSONObject a=obj(apps,pkg),ss=obj(a,"states"),es=obj(a,"edges"),s=obj(ss,from),n=obj(obj(s,"nodes"),action);
-        if(s.optBoolean("partial")||obj(ss,to).optBoolean("partial")||!ss.has(to)||obj(ss,to).optInt("seen")<2||s.optInt("seen")<2||n.optInt("seen")<2||!n.optBoolean("clickable")||!REPLAY.contains(n.optString("label")))return false;
+        if(s.optBoolean("partial")||obj(ss,to).optBoolean("partial")||!ss.has(to)||obj(ss,to).optInt("seen")<2||s.optInt("seen")<2||n.optInt("seen")<2||!n.optBoolean("clickable")||n.optString("kind").equals("inferred_row")||!REPLAY.contains(n.optString("label")))return false;
         String family=family(obj(s,"nodes"));int total=0,seen=0;for(String state:keys(ss)){JSONObject x=obj(ss,state),ns=obj(x,"nodes");if(!x.optBoolean("partial")&&family.equals(family(ns))){total+=x.optInt("seen");seen+=obj(ns,action).optInt("seen");}}
         if(confidence(seen,total)<.60)return false;
         // Limit automatic replay to well understood benign app navigation.

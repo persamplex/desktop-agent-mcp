@@ -12,9 +12,36 @@ final class StructuralPolicy {
       "new message","new chat","compose","chats","calls","contacts","saved messages","archived chats",
       "new tab","open the home page","customize and control google chrome","history","downloads","bookmarks","recent tabs",
       "find in page","new incognito tab","desktop site","reload","refresh",
+      "new group","new channel","new secret chat","invite friends","telegram features","select chats","mark all as read","edit folders","sort by","filter","night mode","switch to night mode","devices","privacy and security","data and storage","chat settings","language","help","faq","appearance","general","about","accessibility","display","storage","accounts","security","privacy","manage folders","edit chat folders",
       "alarm","timer","stopwatch","world clock","calculator","converter","finance",
       "جستجو","جست وجو","بازگشت","بستن","لغو","تنظیمات","منو","خانه","تماس ها","گفتگوها"
     ));
+    private static final Set<String> MENU_LABELS=new HashSet<>(Arrays.asList(
+      "contacts","calls","saved messages","new group","new channel","new secret chat","invite friends","telegram features",
+      "settings","search","select chats","mark all as read","edit folders","sort by","filter","night mode","switch to night mode",
+      "history","downloads","bookmarks","recent tabs","new tab","new incognito tab","find in page","desktop site",
+      "devices","privacy and security","data and storage","chat settings","language","help","faq","appearance","general",
+      "about","accessibility","display","storage","accounts","security","privacy","manage folders","edit chat folders"
+    ));
+    private static final Set<String> STRONG_MENU=new HashSet<>(Arrays.asList("saved messages","new group","new channel","new secret chat","select chats","mark all as read","edit folders","new incognito tab","find in page","desktop site","privacy and security","data and storage","chat settings","manage folders","edit chat folders"));
+    private static final Set<String> TAB_LABELS=new HashSet<>(Arrays.asList("home","chats","contacts","calls","settings","search","search and explore","explore","reels","profile","inbox","notifications","activity","alarm","timer","stopwatch","world clock"));
+    static boolean menuLabel(String s){return MENU_LABELS.contains(s);}
+    static boolean tabLabel(String s){return TAB_LABELS.contains(s);}
+    static boolean rowRole(String role){return role.equals("android.widget.FrameLayout")||role.equals("android.widget.LinearLayout")||role.equals("android.widget.RelativeLayout")||role.equals("android.view.View")||role.endsWith("Button");}
+    // Unknown scroll/list content must not qualify as a menu merely because a
+    // few strings happen to match. All rows must be simple fixed-label rows.
+    static boolean menuGroup(List<String> labels,boolean scroll){
+        if(labels==null||labels.size()<3||labels.size()>12)return false;
+        Set<String> unique=new HashSet<>(labels);
+        if(unique.size()!=labels.size()||!MENU_LABELS.containsAll(unique))return false;
+        int strong=0;for(String s:unique)if(STRONG_MENU.contains(s))strong++;
+        return strong>=(scroll?2:1);
+    }
+    static boolean tabGroup(List<String> labels){
+        if(labels==null||labels.size()<3||labels.size()>7)return false;
+        Set<String> unique=new HashSet<>(labels);
+        return unique.size()==labels.size()&&TAB_LABELS.containsAll(unique);
+    }
     private static final Map<String,String> IDS=new HashMap<>();
     static {
         add("home","home_tab","feed_tab","tab_home","tab_feed","nav_home","home_button","bottom_nav_home");

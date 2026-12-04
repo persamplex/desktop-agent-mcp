@@ -18,6 +18,15 @@ public final class StructuralPolicyTest {
         check(StructuralPolicy.genericNavigation("custom","menu",true));
         check(!StructuralPolicy.genericNavigation("android.view.View","",true));
         check(!StructuralPolicy.genericNavigation("android.view.View","search",false));
+        check(StructuralPolicy.menuGroup(java.util.Arrays.asList("contacts","calls","saved messages","new group"),true));
+        check(!StructuralPolicy.menuGroup(java.util.Arrays.asList("contacts","calls","saved messages"),true));
+        check(!StructuralPolicy.menuGroup(java.util.Arrays.asList("contacts","calls","saved messages","private chat"),true));
+        check(!StructuralPolicy.menuGroup(java.util.Arrays.asList("contacts","new group","new group"),true));
+        check(StructuralPolicy.tabGroup(java.util.Arrays.asList("chats","contacts","settings")));
+        check(!StructuralPolicy.tabGroup(java.util.Arrays.asList("chats","contacts","private chat")));
+        check(StructuralPolicy.description("New Group").equals("new group"));
+        check(StructuralPolicy.description("Saved Messages").equals("saved messages"));
+        check(StructuralPolicy.description("Saved Messages 5").isEmpty());
         System.out.println("PASS "+count+" structural policy assertions");
     }
 }
