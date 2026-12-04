@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace",
+    "android_snapshot", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows",
 )
 
 def annotate_device(device):
@@ -390,6 +390,8 @@ def android_status(agent:str)->dict:
             available.remove("android_find_elements")
         if not info.get("android_observe"):
             available.remove("android_observe")
+        if not info.get("android_reflex_v3"):
+            available=[tool for tool in available if tool not in ("android_scroll","android_execute_goal","android_workflows")]
     return {"ok":True,"device":device["name"],"state":device["state"],"version":info.get("client_version"),
             "control_ready":device["control_ready"],"control_blocker":control_error(device),
             "accessibility_connected":info.get("native_supported") if available else None,
@@ -446,11 +448,13 @@ async def android_snapshot(agent:str,window_id:str="",since_revision:str="")->di
     return await android_action(agent,"native_snapshot",{"window_id":window_id[:160],"since_revision":since_revision,"label":"Reading Android screen"})
 
 class AndroidBatchStep(BaseModel):
-    op: Literal["click","type","wait"]
-    label: str
+    op: Literal["click","type","wait","scroll","seek"]
+    label: str=""
     text: str=""
     expect: str=""
     wait_ms: int=1800
+    direction: Literal["down","up","left","right"]="down"
+    max_scrolls: int=3
 
 @mcp.tool()
 async def android_trace(agent:str,limit:int=60)->dict:
@@ -462,21 +466,85 @@ async def android_trace(agent:str,limit:int=60)->dict:
 
 @mcp.tool()
 async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=True)->dict:
-    """Preferred Android 0.6 workflow: run up to eight exact-label steps locally (five on older clients) in the observed foreground app. Use known click/type/wait steps and expect labels instead of separate tool calls; wait_ms controls a bounded local wait. Do not query the same screen again after verified steps unless necessary. click/type require a unique actionable label; wait checks label presence. Optional expect verifies a post-action label before the next step. Stops on ambiguity, permission change, timeout or failed verification. No screenshot or blind coordinates; never retries dispatched inputs. Only use for explicitly authorized known sequences. Start a task first."""
+    """Preferred Android 0.6 workflow: run up to eight exact-label steps locally (five on older clients) in the observed foreground app. Use known click/type/wait steps and expect labels instead of separate tool calls; wait_ms controls a bounded local wait. On Android 0.7, scroll swipes once and seek locally scrolls until an exact label is visible; use wait_ms=4000 for seek, max_scrolls=1–6. Do not query the same screen again after verified steps unless necessary. click/type require a unique actionable label; wait checks label presence. Optional expect verifies a post-action label before the next step. Stops on ambiguity, permission change, timeout or failed verification. No screenshot or blind coordinates; never retries dispatched inputs. Only use for explicitly authorized known sequences. Start a task first."""
     if not 1<=len(steps)<=8 or len(package_id)>255 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+",package_id):
         return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an observed package ID and 1–8 steps"}
     normalized=[]
     for step in steps:
-        if not 1<=len(step.label.strip())<=150 or len(step.expect)>150 or not 100<=step.wait_ms<=4000 or (step.op=="type" and (not 1<=len(step.text)<=500 or any(ord(c)<32 and c not in '\n\t' for c in step.text))):
+        if (step.op!="scroll" and not 1<=len(step.label.strip())<=150) or len(step.label)>150 or len(step.expect)>150 or not 100<=step.wait_ms<=4000 or not 1<=step.max_scrolls<=6 or (step.op in ("scroll","seek") and step.expect) or (step.op=="type" and (not 1<=len(step.text)<=500 or any(ord(c)<32 and c not in '\n\t' for c in step.text))):
             return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Invalid step label, text or expected label"}
         normalized.append(step.model_dump())
     device,error=android_device(agent)
     if error is not None: return error
     if not device["info"].get("android_batch"):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.5"}
+    if any(s.op in ("scroll","seek") for s in steps) and not device["info"].get("android_reflex_v3"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.7 for scrolling"}
     if not device["info"].get("android_workflow_v2") and (len(steps)>5 or any(s.wait_ms!=1800 for s in steps)):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.6 for extended workflows"}
     return await android_action(agent,"android_batch",{"package_id":package_id,"steps":normalized,"inspect_after":inspect_after,"label":"Running Android steps"})
+
+def workflow_table(db):
+    db.execute("CREATE TABLE IF NOT EXISTS android_workflows (agent TEXT NOT NULL, name TEXT NOT NULL, package_id TEXT NOT NULL, steps TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(agent,name))")
+
+def valid_workflow_name(name):
+    return bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",name))
+
+@mcp.tool()
+async def android_scroll(agent:str,package_id:str,direction:Literal["down","up","left","right"]="down",inspect_after:bool=True)->dict:
+    """Scroll once inside the currently observed Android app, without a screenshot. Direction describes page movement. Gesture completion does not prove content moved; check scroll_event or inspection. Requires Android 0.7 and an active task."""
+    return await android_batch(agent,package_id,[AndroidBatchStep(op="scroll",direction=direction)],inspect_after)
+
+@mcp.tool()
+async def android_workflows(agent:str)->dict:
+    """List names and app IDs of explicitly saved local Android recipes; no model/API or background execution."""
+    device,error=android_device(agent)
+    if error is not None: return error
+    with database() as db:
+        workflow_table(db)
+        rows=db.execute("SELECT name,package_id,created FROM android_workflows WHERE agent=? ORDER BY name LIMIT 100",(device["id"],)).fetchall()
+    return {"ok":True,"workflows":[{"name":r[0],"package_id":r[1],"created":r[2]} for r in rows]}
+
+@mcp.tool()
+async def android_execute_goal(agent:str,package_id:str,steps:list[AndroidBatchStep]|None=None,
+                               workflow_name:str="",remember_as:str="",inspect_after:bool=True)->dict:
+    """Local deterministic executor, no LLM or API. Supply a structured 1–8-step plan (click/type/wait/scroll/seek), or replay a named saved recipe only with explicit user authorization. Goal text alone is not executable. Each step runs on the phone with foreground, deadline and permission guards. For seek, use exact visible label, direction, max_scrolls and wait_ms up to 4000; seek does not click. Optionally save a successfully verified read/navigation recipe only when the user explicitly requests it; typed values are never stored. Requires Android 0.7 and an active task."""
+    device,error=android_device(agent)
+    if error is not None: return error
+    if not device["info"].get("android_reflex_v3"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.7"}
+    if bool(steps)==bool(workflow_name):
+        return {"ok":False,"error":"Supply either a structured plan or one saved workflow name"}
+    if remember_as and (not valid_workflow_name(remember_as) or workflow_name):
+        return {"ok":False,"error":"Use an explicit new recipe name of 1–64 ASCII letters, digits, dot, underscore or hyphen"}
+    if workflow_name:
+        if not valid_workflow_name(workflow_name): return {"ok":False,"error":"Invalid workflow name"}
+        with database() as db:
+            workflow_table(db)
+            row=db.execute("SELECT package_id,steps FROM android_workflows WHERE agent=? AND name=?",(device["id"],workflow_name)).fetchone()
+        if not row or row[0]!=package_id: return {"ok":False,"error":"Workflow not found for this device and app"}
+        steps=[AndroidBatchStep.model_validate(item) for item in json.loads(row[1])]
+    if remember_as:
+        if any(s.op=="type" or s.text or (s.op=="click" and not s.expect) for s in steps):
+            return {"ok":False,"error":"Saved recipes may not contain typed values or unverified clicks"}
+        with database() as db:
+            workflow_table(db)
+            if db.execute("SELECT 1 FROM android_workflows WHERE agent=? AND name=?",(device["id"],remember_as)).fetchone():
+                return {"ok":False,"error":"Recipe already exists; choose a different name"}
+            if db.execute("SELECT COUNT(*) FROM android_workflows WHERE agent=?",(device["id"],)).fetchone()[0]>=100:
+                return {"ok":False,"error":"Recipe limit reached"}
+    started=time.monotonic()
+    result=await android_batch(agent,package_id,steps,inspect_after)
+    result["executor"]="local_rules"
+    result["executor_ms"]=round((time.monotonic()-started)*1000,1)
+    if remember_as and result.get("ok") and result.get("completed_steps")==len(steps) and all(r.get("verified") for r in result.get("results",[])):
+        with database() as db:
+            workflow_table(db)
+            db.execute("INSERT OR IGNORE INTO android_workflows VALUES(?,?,?,?,?)",(device["id"],remember_as,package_id,json.dumps([s.model_dump() for s in steps]),time.time()))
+        result["saved_workflow"]=remember_as
+    elif remember_as:
+        result["workflow_saved"]=False
+    return result
 
 def android_observation_contents(result):
     image=result.pop("image",None)

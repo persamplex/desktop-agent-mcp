@@ -38,3 +38,7 @@ Batch lookup now traverses Chrome's live accessibility tree directly rather than
 ## Android 0.6.0
 
 Local workflows support up to eight known steps in the existing command deadline. Accessibility change events wake local wait/verification callbacks early, with a bounded timer fallback and per-step wait_ms (100–4000). The phone reports UI queue, execution, event wakes and step timing. No extra permissions. Hub trace distinguishes queue, device response, MCP return and between-call idle gaps without storing UI text or typed values. The latter is not a direct measurement of model inference.
+
+## Android 0.7.0
+
+Local deterministic workflows add `scroll` (one bounded foreground swipe) and `seek` (scan, swipe, and rescan until an exact visible label is found, or a bounded limit/deadline is reached). Directions refer to page movement. No API key, external model, or screenshots. Gesture completion alone does not prove that content moved; results report whether a scroll event was observed. A subsequent click still requires a uniquely resolved live element. The existing per-task deadline and protected-window checks remain in force.

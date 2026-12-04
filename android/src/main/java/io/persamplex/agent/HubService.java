@@ -284,7 +284,7 @@ public final class HubService extends Service {
                         "native_supported",PhoneAccess.current!=null,"file_supported",false,"file_enabled",false,
                         "terminal_supported",false,"terminal_enabled",false,"client_version","android-"+BuildConfig.VERSION_NAME,
                         "android_app_tools",true,"android_find_elements",true,"android_observe",true,
-                        "android_fast_dispatch",true,"android_batch",true,"android_ui_cache",true,"android_workflow_v2",true,"task_state_supported",true,"overlay_visible",island!=null,
+                        "android_fast_dispatch",true,"android_batch",true,"android_ui_cache",true,"android_workflow_v2",true,"android_reflex_v3",true,"task_state_supported",true,"overlay_visible",island!=null,
                         "battery_exempt",getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
                     JSONObject beat=object("type","heartbeat","sent",sent,"info",info);
                     if (preview!=null) beat.put("preview_ack",preview);

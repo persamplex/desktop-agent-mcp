@@ -49,7 +49,7 @@ public final class PhoneAccess extends AccessibilityService {
         };
         main.postDelayed(pendingUiCheck,Math.max(minDelay,fallback));
     }
-    private long uiRevision;
+    private long uiRevision, scrollRevision;
     private long cachedUiRevision=-1, cachedAt;
     private boolean cacheValid;
     private JSONObject cachedData;
@@ -72,6 +72,7 @@ public final class PhoneAccess extends AccessibilityService {
         lastUiChange=SystemClock.elapsedRealtime();
         if (!lastUiPackage.equals(getPackageName()) ||
             event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED) uiRevision++;
+        if (event.getEventType()==AccessibilityEvent.TYPE_VIEW_SCROLLED) scrollRevision++;
         if (pendingUiCheck!=null && pendingUiResult!=null && !pendingUiResult.isDone()
             && lastUiPackage.equals(pendingUiPackage)) {
             uiWakeCount++;
@@ -672,8 +673,13 @@ public final class PhoneAccess extends AccessibilityService {
             JSONObject step=steps.optJSONObject(i);
             if (step==null) { result.complete(error("Invalid batch step")); return; }
             String op=step.optString("op"),label=step.optString("label"),value=step.optString("text"),expect=step.optString("expect");
-            if (!(op.equals("click") || op.equals("type") || op.equals("wait")) ||
-                label.trim().isEmpty() || label.length()>150 || expect.length()>150 ||
+            boolean scrolling=op.equals("scroll") || op.equals("seek");
+            String direction=step.optString("direction","down");
+            if (!(op.equals("click") || op.equals("type") || op.equals("wait") || scrolling) ||
+                (!op.equals("scroll") && label.trim().isEmpty()) || label.length()>150 || expect.length()>150 ||
+                (scrolling && (!(direction.equals("down") || direction.equals("up") || direction.equals("left") || direction.equals("right")) ||
+                    step.optInt("max_scrolls",3)<1 || step.optInt("max_scrolls",3)>6)) ||
+                (scrolling && !expect.isEmpty()) ||
                 step.optInt("wait_ms",1800)<100 || step.optInt("wait_ms",1800)>4000 ||
                 (op.equals("type") && (value.isEmpty() || value.length()>500))) {
                 result.complete(failure("INVALID_ARGUMENT","Invalid batch step "+(i+1))); return;
@@ -799,9 +805,88 @@ public final class PhoneAccess extends AccessibilityService {
         }
         if (i>=steps.length()) { finishBatch(session,pkg,results,inspect,result,true,""); return; }
         long stepStarted=SystemClock.elapsedRealtime();
-        long until=Math.min(expires-1200,stepStarted+steps.optJSONObject(i).optInt("wait_ms",1800));
+        JSONObject step=steps.optJSONObject(i);
+        long until=Math.min(expires-1200,stepStarted+step.optInt("wait_ms",1800));
+        if (step.optString("op").equals("scroll") || step.optString("op").equals("seek")) {
+            runScrollStep(session,pkg,steps,i,results,inspect,result,expires,until,stepStarted,0,false);
+            return;
+        }
         attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until,stepStarted,0);
     }
+    // Local reflex: scan the foreground, scroll if the exact target is not
+    // visible, and rescan after the accessibility event. No remote AI call.
+    private void runScrollStep(HubService session,String pkg,JSONArray steps,int i,JSONArray results,
+                               boolean inspect,CompletableFuture<JSONObject> result,long expires,long until,
+                               long started,int scrolled,boolean observedScroll) {
+        if (result.isDone()) return;
+        if (!session.authorized() || current!=this || SystemClock.elapsedRealtime()>=expires-1100) {
+            finishBatch(session,pkg,results,false,result,false,"Permission changed or workflow deadline reached"); return;
+        }
+        JSONObject step=steps.optJSONObject(i);
+        boolean seek=step.optString("op").equals("seek");
+        String direction=step.optString("direction","down"), wanted=step.optString("label");
+        int max=seek?step.optInt("max_scrolls",3):1;
+        AccessibilityNodeInfo root=observationRoot();
+        if (root==null) { finishBatch(session,pkg,results,false,result,false,"No foreground window"); return; }
+        try {
+            if (protectedWindow(root) || hasSensitiveFocus(root) || !pkg.equals(foreground(root))) {
+                finishBatch(session,pkg,results,false,result,false,"Foreground changed or protected input is focused"); return;
+            }
+            boolean found=false,complete=true;
+            if (seek) {
+                ExactSearch search=exactNodes(root,wanted,"wait",Math.min(until,SystemClock.elapsedRealtime()+450));
+                try { found=!search.nodes.isEmpty(); complete=!search.incomplete; }
+                finally { recycleNodes(search.nodes); }
+            }
+            if ((seek && found) || (!seek && scrolled>0)) {
+                results.put(response("step",i+1,"op",step.optString("op"),"label",wanted,
+                    "action_accepted",true,"verified",seek || observedScroll,"scrolls",scrolled,
+                    "scroll_event",observedScroll,"timing",response("search_and_action_ms",SystemClock.elapsedRealtime()-started,
+                    "attempts",scrolled+1,"verify_ms",0)));
+                main.post(() -> runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires)); return;
+            }
+            if (scrolled>=max || SystemClock.elapsedRealtime()>=until-280) {
+                finishBatch(session,pkg,results,inspect,result,false,"Target not found within scroll limit/deadline ("+scrolled+" scrolls)"); return;
+            }
+            if (seek && !complete) {
+                // A truncated read must not be interpreted as a proven miss.
+                awaitUi(pkg,result,() -> runScrollStep(session,pkg,steps,i,results,inspect,result,expires,until,started,scrolled,observedScroll),35,120);
+                return;
+            }
+            Rect bounds=new Rect(); root.getBoundsInScreen(bounds);
+            Rect screen=getSystemService(android.view.WindowManager.class).getCurrentWindowMetrics().getBounds();
+            if (!bounds.intersect(screen) || bounds.width()<120 || bounds.height()<180 || !sameForeground(root)) {
+                finishBatch(session,pkg,results,false,result,false,"No safe foreground scroll area"); return;
+            }
+            long before=scrollRevision;
+            // Keep the entire swipe inside the verified foreground window.
+            float x=bounds.exactCenterX(), y=bounds.exactCenterY(), x1=x,x2=x,y1=y,y2=y;
+            if (direction.equals("down")) { y1=bounds.top+bounds.height()*.76f; y2=bounds.top+bounds.height()*.30f; }
+            else if (direction.equals("up")) { y1=bounds.top+bounds.height()*.30f; y2=bounds.top+bounds.height()*.76f; }
+            else if (direction.equals("right")) { x1=bounds.left+bounds.width()*.76f; x2=bounds.left+bounds.width()*.24f; }
+            else { x1=bounds.left+bounds.width()*.24f; x2=bounds.left+bounds.width()*.76f; }
+            Path path=new Path(); path.moveTo(x1,y1); path.lineTo(x2,y2);
+            if (!session.authorized() || result.isDone() || SystemClock.elapsedRealtime()>=until-250) {
+                finishBatch(session,pkg,results,false,result,false,"Scroll deadline or permission changed"); return;
+            }
+            invalidateRefs();
+            boolean accepted=dispatchGesture(new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path,0,220)).build(),new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription gesture) {
+                        if (result.isDone()) return;
+                        awaitUi(pkg,result,() -> runScrollStep(session,pkg,steps,i,results,inspect,result,expires,until,
+                            started,scrolled+1,observedScroll || scrollRevision!=before),55,220);
+                    }
+                    @Override public void onCancelled(GestureDescription gesture) {
+                        finishBatch(session,pkg,results,false,result,false,"Scroll gesture cancelled; not retried");
+                    }
+                },main);
+            if (!accepted) finishBatch(session,pkg,results,false,result,false,"Android refused scroll; not retried");
+        } catch (RuntimeException failure) {
+            finishBatch(session,pkg,results,false,result,false,"Scroll inspection or gesture failed");
+        } finally { root.recycle(); }
+    }
+
     private void attemptBatchStep(HubService session,String pkg,JSONArray steps,int i,JSONArray results,
                                   boolean inspect,CompletableFuture<JSONObject> result,long expires,long until,long stepStarted,int attempts) {
         if (result.isDone()) return;
