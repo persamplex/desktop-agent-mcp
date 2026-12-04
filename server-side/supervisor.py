@@ -865,6 +865,10 @@ async def android_task_prepare(agent:str,package_id:str,start_state:str="",goal_
         try:
             data=await android_app_map_read(agent,package_id,False)
             preflight=task_preflight.summarize(package_id,data,start_state,goal_state)
+            if data.get("ok"):
+                device=agent_status(agent)
+                with _remote.db() as c:
+                    preflight["execution_feedback"]={k:adaptive_feedback.history(c,device["id"],package_id,k) for k in ("chat","browser","map","skill","reflex")}
         except Exception:
             preflight=task_preflight.summarize(package_id,{"ok":False,"error_code":"MAP_UNAVAILABLE"})
         return {**opened,"preflight":preflight,
@@ -925,7 +929,7 @@ async def android_adaptive_run(agent:str,package_id:str,goal:Literal["open_chat"
     finally:
         kind={"open_chat":"chat","structural_state":"map","verified_skill":"skill"}[goal]
         strategy=runner.variant if goal=="open_chat" else ("guarded_map" if goal=="structural_state" else "verified_recipe")
-        if strategy:_feedback_result(device["id"],package_id,kind,strategy,result,started,bool(memory.get("ok")))
+        _feedback_result(device["id"],package_id,kind,strategy,result,started,bool(strategy and memory.get("ok")))
         closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
         result["task_closed"]=bool(closed.get("ok"))
         result["elapsed_ms"]=round((time.monotonic()-started)*1000)
