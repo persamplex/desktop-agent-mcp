@@ -82,11 +82,11 @@ public final class LearningActivity extends Activity {
         AppMap maps=AppMap.get(this);JSONArray rows=maps.catalog(false).optJSONArray("apps");
         if(rows==null||rows.length()==0){Toast.makeText(this,"No structural maps learned yet",Toast.LENGTH_SHORT).show();return;}
         String[] names=new String[rows.length()],packages=new String[rows.length()];
-        for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);packages[i]=r.optString("package_id");names[i]=appName(packages[i])+" · "+r.optInt("states")+" states · "+r.optInt("transitions")+" routes";}
+        for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);packages[i]=r.optString("package_id");names[i]=appName(packages[i])+" · "+r.optInt("states")+" states · "+r.optInt("controls")+" controls · "+r.optInt("transitions")+" routes";}
         new AlertDialog.Builder(this).setTitle("Learned app maps").setItems(names,(d,i)->{
             JSONObject map=maps.read(packages[i],false);JSONArray states=map.optJSONArray("states"),edges=map.optJSONArray("edges");
             StringBuilder body=new StringBuilder();if(states!=null)for(int j=0;j<states.length();j++){
-                JSONObject state=states.optJSONObject(j);body.append("State ").append(j+1).append(" · ").append(state.optInt("visits")).append(" visits\n");
+                JSONObject state=states.optJSONObject(j);body.append("State ").append(j+1).append(" · ").append(state.optInt("visits")).append(state.optBoolean("partial")?" visits · partial\n":" visits\n");
                 JSONArray nodes=state.optJSONArray("nodes");if(nodes!=null)for(int k=0;k<nodes.length();k++){
                     JSONObject n=nodes.optJSONObject(k);if(!n.optString("label").isEmpty())body.append("  ").append(n.optString("label")).append(n.optBoolean("stable")?" ✓":" · candidate").append("\n");
                 }body.append("\n");

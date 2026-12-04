@@ -403,10 +403,10 @@ public final class PhoneAccess extends AccessibilityService {
         if(root==null){map.resetContext();return;}
         try{
             String pkg=String.valueOf(root.getPackageName());
-            if(!force&&pkg.equals(mapLastPackage)&&now-mapLastScan<900)return;
+            if(!force&&pkg.equals(mapLastPackage)&&now-mapLastScan<650)return;
             mapLastScan=now;mapLastPackage=pkg;
             if(!map.eligible(pkg)||protectedWindow(root)||hasSensitiveFocus(root)){map.resetContext();return;}
-            try(AppMap.Frame frame=AppMap.capture(root,pkg,SystemClock.elapsedRealtime()+180)){
+            try(AppMap.Frame frame=AppMap.capture(root,pkg,SystemClock.elapsedRealtime()+260)){
                 map.observe(frame);
             }
         }finally{root.recycle();}
@@ -432,7 +432,7 @@ public final class PhoneAccess extends AccessibilityService {
         if(liveBusy)return;
         if(main.hasCallbacks(mapProbe)&&pkg.equals(mapScheduledPackage)&&type!=AccessibilityEvent.TYPE_VIEW_CLICKED)return;
         main.removeCallbacks(mapProbe);mapScheduledPackage=pkg;
-        main.postDelayed(mapProbe,pkg.equals(mapLastPackage)?Math.max(220,mapLastScan+900-SystemClock.elapsedRealtime()):220);
+        main.postDelayed(mapProbe,pkg.equals(mapLastPackage)?Math.max(220,mapLastScan+650-SystemClock.elapsedRealtime()):220);
     }
     private void mapBeforeClick(AccessibilityNodeInfo root,AccessibilityNodeInfo node,long deadline){
         AppMap map=AppMap.get(this);String pkg=String.valueOf(root.getPackageName());
@@ -452,7 +452,7 @@ public final class PhoneAccess extends AccessibilityService {
                 result.complete(failure("MAP_STATE_CHANGED","Foreground or permission changed"));return;
             }
             try(AppMap.Frame frame=AppMap.capture(root,pkg,Math.min(expires-500,SystemClock.elapsedRealtime()+300))){
-                if(!from.equals(frame.id)){result.complete(failure("MAP_STATE_CHANGED","Fresh structural state does not match; inspect again"));return;}
+                if(frame.incomplete||!from.equals(frame.id)){result.complete(failure("MAP_STATE_CHANGED","Fresh structural state does not match; inspect again"));return;}
                 AccessibilityNodeInfo node=frame.targets.get(action);
                 if(node==null||!node.refresh()||!validClickNode(node,root.getWindowId())||node.isEditable()||!sameForeground(root)||!session.authorized()||!map.canStep(pkg,from,action,to)||result.isDone()||SystemClock.elapsedRealtime()>=expires-300){
                     result.complete(failure("MAP_TARGET_CHANGED","Fresh unique target not verified"));return;
@@ -460,7 +460,7 @@ public final class PhoneAccess extends AccessibilityService {
                 // Re-check the entire state and target immediately before dispatch.
                 try(AppMap.Frame fresh=AppMap.capture(root,pkg,Math.min(expires-300,SystemClock.elapsedRealtime()+250))){
                     AccessibilityNodeInfo target=fresh.targets.get(action);
-                    if(!from.equals(fresh.id)||target==null||!target.equals(node)||!target.refresh()||!validClickNode(target,root.getWindowId())||!sameForeground(root)||!session.authorized()||!map.canStep(pkg,from,action,to)||result.isDone()||SystemClock.elapsedRealtime()>=expires-300){
+                    if(fresh.incomplete||!from.equals(fresh.id)||target==null||!target.equals(node)||!target.refresh()||!validClickNode(target,root.getWindowId())||!sameForeground(root)||!session.authorized()||!map.canStep(pkg,from,action,to)||result.isDone()||SystemClock.elapsedRealtime()>=expires-300){
                         result.complete(failure("MAP_TARGET_CHANGED","Structural identity changed before dispatch"));return;
                     }
                     boolean accepted=target.performAction(AccessibilityNodeInfo.ACTION_CLICK);invalidateRefs();
@@ -479,7 +479,7 @@ public final class PhoneAccess extends AccessibilityService {
             if(root==null||!session.authorized()||!map.eligible(pkg)||!map.sharing()||!pkg.equals(String.valueOf(root.getPackageName()))||protectedWindow(root)||hasSensitiveFocus(root)){
                 result.complete(response("ok",false,"error_code","MAP_CONTEXT_LOST","action_dispatched",true,"verified",false));return;
             }
-            try(AppMap.Frame frame=AppMap.capture(root,pkg,SystemClock.elapsedRealtime()+250)){observed=frame.id;if(!observed.isEmpty())map.observe(frame);}
+            try(AppMap.Frame frame=AppMap.capture(root,pkg,SystemClock.elapsedRealtime()+250)){observed=map.observe(frame);}
         }finally{if(root!=null)root.recycle();}
         if(to.equals(observed)){map.feedback(pkg,from,action,to,true);result.complete(response("ok",true,"action_dispatched",true,"verified",true,"state_id",to));return;}
         if(SystemClock.elapsedRealtime()>=until){
@@ -1244,8 +1244,9 @@ public final class PhoneAccess extends AccessibilityService {
                         result.complete(failure("MAP_STATE_CHANGED","Foreground or map sharing not allowed"));return;
                     }
                     try(AppMap.Frame frame=AppMap.capture(active,pkg,SystemClock.elapsedRealtime()+300)){
-                        if(frame.id.isEmpty()){result.complete(failure("MAP_INCOMPLETE","No complete structural frame"));return;}
-                        map.observe(frame);result.complete(response("ok",true,"package_id",pkg,"state_id",frame.id));
+                        String observed=map.observe(frame);
+                        if(observed.isEmpty()){result.complete(response("ok",false,"error_code","MAP_INCOMPLETE","error","No complete structural state; safe partial controls may have been learned","retained_controls",frame.nodes.size(),"scan_incomplete",frame.incomplete));return;}
+                        result.complete(response("ok",true,"package_id",pkg,"state_id",observed));
                     }
                 }finally{active.recycle();}
                 return;

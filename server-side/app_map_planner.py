@@ -17,7 +17,7 @@ def plan(data,start,goal,execution_only=False):
         n=max(0,int(e.get("observations",0)));v=max(0,int(e.get("verified",0)));bad=max(0,int(e.get("failed",0)))
         if n+v<1:continue
         competing=any(o.get("from")==src and o.get("action")==e["action"] and o.get("to")!=dst and int(o.get("observations",0))>0 for o in raw if isinstance(o,dict))
-        candidate=n+v<2 or not node.get("stable") or not states[dst].get("stable") or bad>v or competing or node.get("label") not in REPLAY
+        candidate=states[src].get("partial",False) or states[dst].get("partial",False) or n+v<2 or not node.get("stable") or not states[dst].get("stable") or bad>v or competing or node.get("label") not in REPLAY
         if execution_only and candidate:continue
         confidence=max(.01,min(.99,float(e.get("confidence",.5))))
         row={"from":src,"to":dst,"action":e["action"],"label":node.get("label",""),"confidence":round(confidence,3),"candidate":candidate,"observations":n,"verified":v,"failed":bad}
