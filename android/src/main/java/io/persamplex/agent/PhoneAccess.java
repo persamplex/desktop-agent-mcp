@@ -413,10 +413,10 @@ public final class PhoneAccess extends AccessibilityService {
     private void mapEvent(AccessibilityEvent event){
         AppMap map=AppMap.get(this);
         if(!map.enabled())return;
-        if(!mapScreenSafe()){main.removeCallbacks(mapProbe);map.resetContext();return;}
         int type=event.getEventType();
         if(type!=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED&&type!=AccessibilityEvent.TYPE_WINDOWS_CHANGED&&
             type!=AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED&&type!=AccessibilityEvent.TYPE_VIEW_CLICKED&&type!=AccessibilityEvent.TYPE_VIEW_SELECTED)return;
+        if(!mapScreenSafe()){main.removeCallbacks(mapProbe);map.resetContext();return;}
         String pkg=String.valueOf(event.getPackageName());
         if(type==AccessibilityEvent.TYPE_VIEW_CLICKED&&map.eligible(pkg)&&!liveBusy){
             AccessibilityNodeInfo root=getRootInActiveWindow(),source=event.getSource();
@@ -436,9 +436,9 @@ public final class PhoneAccess extends AccessibilityService {
     private void mapBeforeClick(AccessibilityNodeInfo root,AccessibilityNodeInfo node,long deadline){
         AppMap map=AppMap.get(this);String pkg=String.valueOf(root.getPackageName());
         if(!map.eligible(pkg)||!mapScreenSafe()||protectedWindow(root)||hasSensitiveFocus(root)||SystemClock.elapsedRealtime()>=deadline)return;
-        try(AppMap.Frame frame=AppMap.capture(root,pkg,Math.min(deadline,SystemClock.elapsedRealtime()+100))){
-            if(!frame.id.isEmpty()){map.observe(frame);map.action(frame,node);}
-        }catch(RuntimeException ignored){map.resetContext();}
+        // Use the last structural sample; do not insert an extra tree scan
+        // between the existing safety checks and the actual click.
+        try{map.manualClick(pkg,node);}catch(RuntimeException ignored){map.resetContext();}
     }
     private void runMapStep(HubService session,JSONObject args,CompletableFuture<JSONObject> result,long expires){
         String pkg=args.optString("package_id"),from=args.optString("from"),action=args.optString("action"),to=args.optString("to");
@@ -1095,6 +1095,7 @@ public final class PhoneAccess extends AccessibilityService {
                 finishAction(session,args,response("ok",true,"action",response("ok",true),"method","accessibility","recovered_ref",wasRecovered),pkg,result,expires);
                 return;
             }
+            AppMap.get(this).resetContext();
             // Wait briefly after explicit native rejection for possible UI
             // changes. Never repeat an accepted or uncertain gesture.
             invalidateRefs();

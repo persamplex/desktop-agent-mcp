@@ -50,6 +50,7 @@ final class AppMap {
     private boolean dirty;
     private AppMap(Context c){
         context=c.getApplicationContext();prefs=context.getSharedPreferences("structural_app_map_v1",Context.MODE_PRIVATE);
+        context.getSharedPreferences("clock_teaching_v1",Context.MODE_PRIVATE).edit().clear().apply();
         approved=new HashSet<>(prefs.getStringSet("approved",Collections.emptySet()));
         JSONObject loaded;try{loaded=new JSONObject(prefs.getString("maps","{}"));}catch(Exception e){loaded=new JSONObject();}apps=loaded;
         prune();
@@ -255,7 +256,7 @@ final class AppMap {
     // state, matching safe label, role and static resource identity.
     synchronized void manualClick(String pkg,AccessibilityNodeInfo source){
         pendingKey="";pendingFrom="";
-        if(!eligible(pkg)||!pkg.equals(previousPkg)||source==null||source.getWindowId()!=previousWindow||sensitive(source)||source.isEditable()||!pkg.equals(String.valueOf(source.getPackageName())))return;
+        if(!eligible(pkg)||!pkg.equals(previousPkg)||SystemClock.elapsedRealtime()-previousAt>30000||source==null||source.getWindowId()!=previousWindow||sensitive(source)||source.isEditable()||!pkg.equals(String.valueOf(source.getPackageName())))return;
         String label=safeLabel(source),r=role(source),resource=resource(source,pkg);
         if(label.isEmpty())return;
         JSONObject nodes=obj(obj(obj(obj(apps,pkg),"states"),previousState),"nodes");
