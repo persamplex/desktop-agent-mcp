@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "frozen": true,
+  "checks": {
+    "qt_render": true,
+    "crypto": true,
+    "websocket_import": true,
+    "bundled_engine": true,
+    "native_status": true
+  }
+}

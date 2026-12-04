@@ -1,0 +1,13 @@
+services:
+  desktop-agent-hub:
+    build: .
+    container_name: desktop-agent-hub
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18766:8765"
+      - "127.0.0.1:18767:8766"
+    volumes:
+      - hub-data:/data
+volumes:
+  hub-data:
