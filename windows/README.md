@@ -1,4 +1,4 @@
-# Windows client (v0.20)
+# Windows client (v0.21)
 
 Run from source on Windows with Python 3.13:
 
@@ -40,3 +40,6 @@ The new terminal implementation has passed source syntax and command-validation 
 ## Automated releases
 
 Changes merged into `main` under `windows/` trigger the Windows release workflow. The build must pass the standalone smoke test before GitHub publishes `DesktopAgentHub.exe`, its SHA-256 checksum and the test report. Check the [Actions](https://github.com/persamplex/desktop-agent-mcp/actions) page for build progress and [Releases](https://github.com/persamplex/desktop-agent-mcp/releases) for completed builds. A local `git pull` by itself does not trigger GitHub Actions.
+
+
+Start a task with agent_task_start before using remote control tools. The island displays the task label between actions and returns to idle after agent_task_end. The hub renews the lease when a command is accepted.

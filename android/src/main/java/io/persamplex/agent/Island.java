@@ -20,6 +20,7 @@ final class Island extends View implements SensorEventListener {
     String kind = "";
     int tint = 0xffa0aabf;
     int eyeTint = tint;
+    static final int LATENCY_WARNING = 0xffffd166;
     boolean online;
     final long start = SystemClock.uptimeMillis();
     long blinkAt = 2800;
@@ -81,8 +82,10 @@ final class Island extends View implements SensorEventListener {
         boolean idle = caption.isEmpty();
         c.save();
         c.scale(density,density);
-        rect(c,.8f,.8f,w-.8f,h-.8f,cy,0xf20d1119);
-        p.setColor((tint & 0x00ffffff) | (idle ? 0x55000000 : 0x69000000));
+        boolean latencyWarning = eyeTint == LATENCY_WARNING;
+        int outline = latencyWarning ? eyeTint : tint;
+        rect(c,.8f,.8f,w-.8f,h-.8f,cy,latencyWarning ? 0xf23a2d16 : 0xf20d1119);
+        p.setColor((outline & 0x00ffffff) | (idle ? 0x55000000 : 0x69000000));
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(1f);
         c.drawRoundRect(.8f,.8f,w-.8f,h-.8f,cy,cy,p);

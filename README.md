@@ -4,9 +4,9 @@ A self-hosted desktop-control hub for explicitly enrolled, locally authorized de
 
 ## Layout
 
-- [windows](windows/) — Windows client, packaging scripts and tests (v0.20).
+- [windows](windows/) — Windows client, packaging scripts and tests (v0.21).
 - [server-side](server-side/) — Dockerized WebSocket hub and MCP supervisor (v0.14).
-- [android](android/) — Android client (0.3), with accessibility control and an optional floating island.
+- [android](android/) — Android client (0.4), with accessibility control and an optional floating island.
 
 ## Quick start
 

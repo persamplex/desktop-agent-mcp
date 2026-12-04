@@ -1,0 +1,114 @@
+name: Android release
+
+on:
+  pull_request:
+    paths: ['android/**', '.github/workflows/android-build.yml']
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android-build.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      signed: ${{ steps.apk.outputs.signed }}
+      version: ${{ steps.apk.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Build and verify APK
+        id: apk
+        env:
+          RELEASE_BRANCH: ${{ github.ref == 'refs/heads/main' }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_tools="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p release-files
+          if [[ "$RELEASE_BRANCH" == true && -n "$ANDROID_KEYSTORE_B64" && -n "$ANDROID_KEYSTORE_PASSWORD" ]]; then
+            gradle -p android --no-daemon assembleRelease
+            unsigned=(android/build/outputs/apk/release/*-release-unsigned.apk)
+            [[ ${#unsigned[@]} == 1 && -f "${unsigned[0]}" ]]
+            keystore=$(mktemp)
+            chmod 600 "$keystore"
+            trap 'rm -f "$keystore"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$keystore"
+            "$sdk_tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 \
+              --ks-key-alias local-agent --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --out release-files/DesktopAgentHub-Android.apk \
+              "${unsigned[0]}"
+            apk=DesktopAgentHub-Android.apk
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            gradle -p android --no-daemon assembleDebug
+            apk=DesktopAgentHub-Android-debug.apk
+            debug=(android/build/outputs/apk/debug/*-debug.apk)
+            [[ ${#debug[@]} == 1 && -f "${debug[0]}" ]]
+            cp "${debug[0]}" "release-files/$apk"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+          "$sdk_tools/apksigner" verify --min-sdk-version 30 "release-files/$apk"
+          version=$("$sdk_tools/aapt" dump badging "release-files/$apk" | awk -F"'" '/^package:/{print $6}')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          cd release-files
+          sha256sum "$apk" > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DesktopAgentHub-Android
+          path: release-files/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: DesktopAgentHub-Android
+          path: release-files
+      - name: Publish signed Android release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-files
+          sha256sum --check SHA256SUMS.txt
+          gh release create "android-v$VERSION-build.$RUN_NUMBER.$RUN_ATTEMPT" \
+            DesktopAgentHub-Android.apk SHA256SUMS.txt \
+            --target "$COMMIT_SHA" \
+            --title "Android v$VERSION (build $RUN_NUMBER.$RUN_ATTEMPT)" \
+            --notes "Automated Android build from commit $COMMIT_SHA." \
+            --latest=false

@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot",
+    "android_snapshot", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot",
 )
 
 def annotate_device(device):
@@ -93,7 +93,7 @@ async def agent_preview_wait(agent:str,activity:Literal['thinking','mouse','scre
 
 from mcp.server.fastmcp import Image
 from mcp.types import TextContent, ImageContent
-from remote_actions import enqueue, poll, cancel
+from remote_actions import enqueue, poll, cancel, TaskRequired
 import base64
 
 ANDROID_BLOCKERS = {
@@ -123,7 +123,8 @@ async def execute_action(agent,op,args):
     unavailable = control_error(d)
     if unavailable is not None:
         return unavailable
-    try: jid=enqueue(d['id'],op,args)
+    try: jid=enqueue(d['id'],op,args,require_task=True)
+    except TaskRequired as e: return {'ok':False,'error_code':'TASK_REQUIRED','error':str(e)}
     except ValueError as e: return {'ok':False,'error':str(e)}
     try:
         async with asyncio.timeout(10):
@@ -248,7 +249,8 @@ async def run_batch(agent,normalized):
         return output({'ok':False,'error':'Device offline or remote control disabled locally'})
     if any(x['operation'].startswith('native_') for x in normalized) and not d.get('info',{}).get('native_supported'):
         return output({'ok':False,'error':'Native Agent Desktop client upgrade required'})
-    try: bid=enqueue_batch(d['id'],normalized)
+    try: bid=enqueue_batch(d['id'],normalized,require_task=True)
+    except TaskRequired as e: return output({'ok':False,'error_code':'TASK_REQUIRED','error':str(e)})
     except ValueError as e: return output({'ok':False,'error':str(e)})
     started=time.monotonic()
     try:
@@ -274,7 +276,7 @@ async def agent_batch(agent:str,steps:list[BatchStep],inspect_after:bool=True)->
 
 @mcp.tool()
 async def agent_task_start(agent:str,label:str='Thinking...')->dict:
-    """Start a visible task session before a multi-call desktop operation. Keep Thinking displayed between commands. Explicitly call agent_task_end at completion or failure. Safety lease expires after 120 seconds without renewal; it does not authorize actions or bypass local permissions."""
+    """Start the required task session for Android or Windows before executing control tools. Keep Thinking visible between commands. Save task_id and always call agent_task_end at completion, failure or cancellation. Commands and agent_task_update renew the 120 second lease."""
     d=agent_status(agent)
     if d.get('state')!='online' or not d.get('info',{}).get('remote_enabled'): return {'ok':False,'error':'Device offline or control disabled'}
     return await asyncio.to_thread(task_begin,d['id'],label)
@@ -360,6 +362,8 @@ def android_status(agent:str)->dict:
             available = [tool for tool in available if tool not in ("android_list_apps","android_open_app")]
         if not info.get("android_find_elements"):
             available.remove("android_find_elements")
+        if not info.get("android_observe"):
+            available.remove("android_observe")
     return {"ok":True,"device":device["name"],"state":device["state"],"version":info.get("client_version"),
             "control_ready":device["control_ready"],"control_blocker":control_error(device),
             "accessibility_connected":info.get("native_supported") if available else None,
@@ -414,6 +418,31 @@ async def android_snapshot(agent:str,window_id:str="")->dict:
     """Read the Android accessibility tree and fresh element refs. Protected Android windows return an explicit error."""
     return await android_action(agent,"native_snapshot",{"window_id":window_id[:160],"label":"Reading Android screen"})
 
+def android_observation_contents(result):
+    image=result.pop("image",None)
+    contents=output(result)
+    if result.get("ok") and image:
+        contents.append(ImageContent(type="image",data=image,mimeType="image/jpeg"))
+    return contents
+
+@mcp.tool()
+async def android_observe(agent:str,query:str="",limit:int=12,window_id:str="",
+                          screenshot_fallback:bool=True)->list[TextContent|ImageContent]:
+    """Preferred Android observation in an active task. First use the accessibility tree, then a refreshed deeper scan, then an optional screenshot of the same foreground window. Returns the source and only matching elements if query is supplied. Inspect a screenshot before choosing coordinates. Android 0.4 required."""
+    if len(query.strip())>100 or not 1<=limit<=30:
+        return output({"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use up to 100 query characters and a limit of 1–30."})
+    device,error=android_device(agent)
+    if error is not None:
+        return output(error)
+    unavailable=control_error(device)
+    if unavailable is not None:
+        return output(unavailable)
+    if not device["info"].get("android_observe"):
+        return output({"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.4 or use android_snapshot and android_screenshot."})
+    result=await android_action(agent,"android_observe",{"query":query,"limit":limit,"window_id":window_id[:160],
+                                "screenshot_fallback":screenshot_fallback,"label":"Inspecting Android screen"})
+    return android_observation_contents(result)
+
 @mcp.tool()
 async def android_find_elements(agent:str,query:str,limit:int=12,window_id:str="")->dict:
     """Search the current Android accessibility tree locally by label. Returns only matching elements, bounds and fresh refs. Requires Android 0.3. Use android_snapshot if you need the full tree."""
@@ -457,11 +486,7 @@ async def android_type_text(agent:str,ref_id:str,text:str,window_id:str="",inspe
 async def android_screenshot(agent:str)->list[TextContent|ImageContent]:
     """Capture Android display 0 and return a JPEG image. Use only when a UI tree is insufficient."""
     result = await android_action(agent,"screenshot",{"screen":0,"label":"Viewing Android screen"})
-    image = result.pop("image",None)
-    contents = output(result)
-    if result.get("ok") and image:
-        contents.append(ImageContent(type="image",data=image,mimeType="image/jpeg"))
-    return contents
+    return android_observation_contents(result)
 
 # File access is explicitly enabled on the device, separately from desktop input.
 # There is no project-directory allowlist; normal local paths are handled by the

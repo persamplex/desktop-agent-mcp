@@ -8,6 +8,7 @@ class Events(QObject):
     status=Signal(str)
     preview=Signal(str)
     action=Signal(str)
+    task=Signal(object)
 class Window(QWidget):
     def __init__(self):
         super().__init__()
@@ -74,7 +75,7 @@ class Window(QWidget):
                     while not self.stop_event.is_set():
                         self._wake_event.clear()
                         sent=time.monotonic()
-                        message={'type':'heartbeat','sent':sent,'info':{'os':platform.system(),'release':platform.release(),'monitors':screens,'preview_supported':self.preview_enabled,'remote_supported':True,'remote_enabled':self.remote_enabled,'native_supported':__import__('native_actions').available(),'file_supported':True,'file_enabled':bool(self.file_enabled and self.remote_enabled),'terminal_supported':True,'terminal_enabled':bool(self.terminal_enabled and self.remote_enabled),'client_version':'0.20'}}
+                        message={'type':'heartbeat','sent':sent,'info':{'os':platform.system(),'release':platform.release(),'monitors':screens,'preview_supported':self.preview_enabled,'remote_supported':True,'remote_enabled':self.remote_enabled,'native_supported':__import__('native_actions').available(),'file_supported':True,'file_enabled':bool(self.file_enabled and self.remote_enabled),'terminal_supported':True,'terminal_enabled':bool(self.terminal_enabled and self.remote_enabled),'client_version':'0.21','task_state_supported':True}}
                         try: message['preview_ack']=self.preview_acks.get_nowait()
                         except queue.Empty: pass
                         try: message['action_result']=self.action_results.get_nowait()
@@ -82,6 +83,10 @@ class Window(QWidget):
                         await ws.send(ch.seal(message))
                         ack=ch.open(await asyncio.wait_for(ws.recv(),8))
                         if ack.get('type')!='ack' or ack.get('sent')!=sent: raise ValueError('Invalid acknowledgement')
+                        task=ack.get('task_session')
+                        if isinstance(task,dict):
+                            task['remaining_ms']=max(0,int(task.get('remaining_ms',0)-(time.monotonic()-sent)*1000))
+                        self.events.task.emit(task if isinstance(task,dict) and self.remote_enabled else None)
                         remote=ack.get('remote_job')
                         if isinstance(remote,dict): self.events.action.emit(json.dumps(remote))
                         job=ack.get('preview_job')
@@ -91,6 +96,7 @@ class Window(QWidget):
                             try: await asyncio.wait_for(self._wake_event.wait(),1.0)
                             except asyncio.TimeoutError: pass
             except Exception as e:
+                self.events.task.emit(None)
                 if self.stop_event.is_set(): break
                 self.events.status.emit(f'Reconnecting in {delay}s  |  {type(e).__name__}')
                 for _ in range(delay*5):
@@ -98,6 +104,7 @@ class Window(QWidget):
                     await asyncio.sleep(.2)
                 delay=min(delay*2,30)
         self._wake_loop=None; self._wake_event=None
+        self.events.task.emit(None)
         self.events.status.emit('Offline')
     def closeEvent(self,event):
         self.stop_event.set(); self.wake_connection(); self.tray.hide(); event.accept()
