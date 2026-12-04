@@ -24,7 +24,7 @@ def db():
 def notice(c,agent,label):
     c.execute('INSERT OR REPLACE INTO notices VALUES(?,?,?)',(agent,time.time(),label))
 def result_caption(op,result):
-    labels={'mouse':'Mouse moved' if result.get('action')=='move' else 'Mouse input sent','keyboard':'Text entered','launch':'App launch requested','screen_info':'Window inspected','wait_window':'Window found','screenshot':'Screenshot captured','native_snapshot':'UI inspected','native_click':'Element clicked','native_type':'Text entered','native_windows':'Windows listed','native_status':'Native engine checked','file_read':'File read','file_edit':'File saved'}
+    labels={'mouse':'Mouse moved' if result.get('action')=='move' else 'Mouse input sent','keyboard':'Text entered','launch':'App launch requested','screen_info':'Window inspected','wait_window':'Window found','screenshot':'Screenshot captured','native_snapshot':'UI inspected','native_click':'Element clicked','native_type':'Text entered','native_focus':'Element focused','native_select':'Element selected','native_select_all':'Text selected','native_windows':'Windows listed','native_status':'Native engine checked','file_read':'File read','file_edit':'File saved'}
     if op=='terminal_command':
         if result.get('permission_revoked'): return 'CMD permission revoked'
         if result.get('timed_out'): return 'CMD timed out'
@@ -35,7 +35,7 @@ def result_caption(op,result):
         return failures.get(op,'Step failed')
     if op=='file_read' and 'entries' in result: return 'Folder listed'
     if op=='file_read' and 'bytes_read' not in result: return 'File details checked'
-    if op in ('native_click','native_type') and isinstance(result.get('inspection'),dict):
+    if op in ('native_click','native_type','native_focus','native_select','native_select_all') and isinstance(result.get('inspection'),dict):
         if result['inspection'].get('ok'): return labels[op]+' - UI checked'
     return labels.get(op,'Step verified')
 
