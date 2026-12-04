@@ -3,7 +3,7 @@ import hashlib, json, os, re, subprocess, sys, tempfile, urllib.request
 from pathlib import Path
 
 REPO = "persamplex/desktop-agent-mcp"
-VERSION = "0.22"
+VERSION = "0.23"
 API = "https://api.github.com/repos/" + REPO
 
 def request(url, token, accept):
