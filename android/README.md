@@ -70,3 +70,6 @@ Selected-state guards and newly observed postcondition evidence for bounded Refl
 
 ### 0.14.1 stabilization
 Focused-editor strict type selector (`@focused_editor`) resolves only the current enabled, visible, non-sensitive input focus. The same accessibility node must expose the exact requested value after dispatch. No automatic retry of dispatched inputs. Type values are not persisted in skills.
+
+### 0.15.0 — local browser decision engine
+Fast WebView reads automatically escalate to bounded deeper observation when necessary. Structured decision diagnostics distinguish hidden/mismatched URL, missing marker, unavailable web root and permission/deadline. An explicit public-page `allow_partial` flag with a caller-provided expected marker enables limited read-only observation when Chrome hides the URL; these results never count as URL-verified or successful full missions. No scroll or click on an unverified origin. No new model/API, no background behavior.

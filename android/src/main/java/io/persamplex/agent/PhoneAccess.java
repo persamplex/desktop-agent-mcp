@@ -1709,12 +1709,12 @@ public final class PhoneAccess extends AccessibilityService {
             finally { child.recycle(); }
         }
     }
-    private WebSlice readWebSlice(AccessibilityNodeInfo web,String expect,long until) {
+    private WebSlice readWebSlice(AccessibilityNodeInfo web,String expect,long until,boolean deep) {
         WebSlice slice=new WebSlice();
         Rect frame=new Rect(); web.getBoundsInScreen(frame);
         Rect display=getSystemService(android.view.WindowManager.class).getCurrentWindowMetrics().getBounds();
         if (!frame.intersect(display)) return slice;
-        ScanBudget budget=new ScanBudget(Math.min(until,SystemClock.elapsedRealtime()+420),1000);
+        ScanBudget budget=new ScanBudget(Math.min(until,SystemClock.elapsedRealtime()+(deep?1100:420)),deep?1800:1000);
         webScan(web,frame,budget,slice,normalized(expect),0);
         slice.scanned=budget.visited; slice.truncated|=budget.truncated;
         return slice;
@@ -1732,6 +1732,10 @@ public final class PhoneAccess extends AccessibilityService {
         java.net.URI target;
         String expected,verifiedWindow="",documentName="";
         boolean verifiedUrl,contentVerified;
+        String decision="initial",lastBlock="waiting_for_page",urlEvidence="none";
+        int fallbacks;
+        boolean partialAllowed;
+        final JSONArray decisions=new JSONArray();
         final LinkedHashSet<String> collectedText=new LinkedHashSet<>(),collectedLinks=new LinkedHashSet<>();
         boolean truncated;
         int scanned;
@@ -1741,10 +1745,11 @@ public final class PhoneAccess extends AccessibilityService {
         boolean permitted() { return !result.isDone() && current==PhoneAccess.this && session.authorized() && SystemClock.elapsedRealtime()<deadline; }
         void finish(boolean ok,String reason) {
             if (result.isDone()) return;
-            JSONObject out=response("ok",ok,"executor","reflex_v6_browser_local",
+            JSONObject out=response("ok",ok,"executor","reflex_v11_browser_local",
                 "completed_pages",completed.length(),"pages",completed,
                 "mission_ms",SystemClock.elapsedRealtime()-started);
             try {
+                out.put("decision_log",decisions);
                 if (!ok) {
                     out.put("error",reason);out.put("failed_page",index+1);
                     if (currentPage!=null) out.put("partial_page",pageResult(false,reason));
@@ -1770,7 +1775,9 @@ public final class PhoneAccess extends AccessibilityService {
         }
         void nextPage() {
             if (result.isDone()) return;
-            if (index>=plans.length()) { currentPage=null;finish(true,""); return; }
+            if (index>=plans.length()) { currentPage=null;boolean all=true;
+                for(int i=0;i<completed.length();i++)if(!completed.optJSONObject(i).optBoolean("ok"))all=false;
+                finish(all,all?"":"One or more pages only partially verified"); return; }
             if (!permitted()) { finish(false,"Browser mission deadline or permission changed"); return; }
             currentPage=plans.optJSONObject(index);pageStart=SystemClock.elapsedRealtime();
             pageDeadline=Math.min(deadline,pageStart+4500);
@@ -1778,6 +1785,8 @@ public final class PhoneAccess extends AccessibilityService {
             expected=currentPage.optString("expected_text");
             requestedScrolls=currentPage.optInt("scrolls",0);
             attempts=0;scrolls=0;scanned=0;truncated=false;verifiedUrl=false;contentVerified=false;
+            decision="initial";lastBlock="waiting_for_page";urlEvidence="none";fallbacks=0;
+            partialAllowed=currentPage.optBoolean("allow_partial",false);
             verifiedWindow="";documentName="";collectedText.clear();collectedLinks.clear();
             try {
                 Intent intent=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(target.toASCIIString()))
@@ -1789,55 +1798,77 @@ public final class PhoneAccess extends AccessibilityService {
                 awaitUi(CHROME_PACKAGE,result,() -> observePage(false),60,140);
             } catch (RuntimeException failure) { finish(false,"Chrome HTTPS navigation could not be dispatched"); }
         }
+        void note(String reason) {
+            lastBlock=reason;
+            if(decisions.length()<24)decisions.put(response("page",index+1,"strategy",decision,"reason",reason,"elapsed_ms",SystemClock.elapsedRealtime()-pageStart));
+        }
         void retryRead() {
-            if (!permitted() || SystemClock.elapsedRealtime()>=pageDeadline) {
-                finish(false,"Requested URL or visible content was not verified before deadline");return;
+            if (!permitted() || SystemClock.elapsedRealtime()>=pageDeadline-120) {
+                finish(false,"Browser observation incomplete: "+lastBlock);return;
             }
             awaitUi(CHROME_PACKAGE,result,() -> observePage(false),50,125);
         }
         void observePage(boolean afterScroll) {
             if (result.isDone()) return;
             if (!permitted() || SystemClock.elapsedRealtime()>=pageDeadline) {
-                finish(false,"Page read deadline or permission changed");return;
+                finish(false,"Browser observation stopped: "+lastBlock);return;
             }
             attempts++;
             AccessibilityNodeInfo root=observationRoot(),web=null;
             try {
                 if (root==null || !CHROME_PACKAGE.equals(foreground(root))) {
                     if (afterScroll || verifiedUrl || (root!=null && protectedWindow(root))) finish(false,"Unexpected foreground or protected window");
-                    else retryRead();
+                    else {lastBlock="waiting_for_chrome";retryRead();}
                     return;
                 }
                 if (protectedWindow(root) || hasSensitiveFocus(root)) { finish(false,"Protected input or window");return; }
                 String address=chromeAddress(root);
                 boolean matches=sameWebUrl(target,webUri(address,true));
-                if (!matches && (!afterScroll || !address.isEmpty() || !verifiedWindow.equals(window(root)))) {
+                // No navigation or scroll from an unverified origin. A
+                // caller may explicitly permit marker-only partial results
+                // when the toolbar is hidden. Never return arbitrary text
+                // from an address known to differ from the requested URL.
+                long age=SystemClock.elapsedRealtime()-pageStart;
+                boolean markerOnly=!afterScroll && !matches && address.isEmpty() &&
+                    partialAllowed && !expected.trim().isEmpty() && age>=1300;
+                if (!matches && !markerOnly && (!afterScroll || !address.isEmpty() || !verifiedWindow.equals(window(root)))) {
                     if (afterScroll) finish(false,"Browser address changed during reading");
-                    else retryRead();
+                    else {lastBlock=address.isEmpty()?"address_not_visible":"address_mismatch";retryRead();}
                     return;
                 }
-                web=webRoot(root,new ScanBudget(Math.min(pageDeadline,SystemClock.elapsedRealtime()+220),160),0);
-                if (web==null) { if (afterScroll) finish(false,"Web content not visible after scroll");else retryRead();return; }
+                boolean deep=markerOnly || attempts>=4 || age>=900;
+                String strategy=markerOnly?"marker_only_partial":deep?"deep_web_scan":"fast_web_scan";
+                if(!decision.equals(strategy)){decision=strategy;if(deep)fallbacks++;note("strategy_switch");}
+                web=webRoot(root,new ScanBudget(Math.min(pageDeadline,SystemClock.elapsedRealtime()+(deep?550:220)),deep?450:160),0);
+                if (web==null) { if (afterScroll) finish(false,"Web content not visible after scroll");else {lastBlock="web_root_not_visible";retryRead();}return; }
                 String doc=cap(web.getContentDescription(),240);
                 if (doc.isEmpty()) doc=cap(web.getText(),240);
                 if (afterScroll && !Objects.equals(documentName,doc)) { finish(false,"Document changed while scrolling");return; }
-                WebSlice slice=readWebSlice(web,expected,pageDeadline);
+                WebSlice slice=readWebSlice(web,expected,pageDeadline,deep);
                 scanned+=slice.scanned;
                 if (slice.errorPage) { finish(false,"Chrome reported a connection or privacy error");return; }
                 if (slice.text.isEmpty() || (!afterScroll && !expected.isEmpty() && !slice.expectedFound)) {
                     if (afterScroll) finish(false,"No readable content after scroll");
-                    else retryRead();
+                    else {lastBlock=slice.text.isEmpty()?"no_visible_text":"expected_marker_missing";retryRead();}
                     return;
                 }
                 if (!permitted() || !sameForeground(root)) { finish(false,"Foreground changed during observation");return; }
                 if (!afterScroll) {
                     verifiedUrl=matches;contentVerified=true;verifiedWindow=window(root);documentName=doc;
+                    urlEvidence=matches?"exact_visible_address":"marker_only";
                 }
                 int previous=collectedText.size();
                 for (String line:slice.text) if (collectedText.size()<160) collectedText.add(line);
                 for (String link:slice.links) if (collectedLinks.size()<80) collectedLinks.add(link);
                 truncated|=slice.truncated || collectedText.size()>=160 || collectedLinks.size()>=80;
                 if (afterScroll && collectedText.size()==previous) { finish(false,"Scroll did not reveal new readable text");return; }
+                if(markerOnly) {
+                    // Return only bounded public-page observation matched by
+                    // the caller-provided marker; never claim URL verification.
+                    note("marker_matched_address_hidden");
+                    completed.put(pageResult(false,"Address hidden; marker matched; scroll not attempted"));currentPage=null;index++;
+                    main.post(this::nextPage);return;
+                }
                 if (scrolls>=requestedScrolls) {
                     completed.put(pageResult(true,""));currentPage=null;index++;
                     main.post(this::nextPage);return;
@@ -1852,7 +1883,8 @@ public final class PhoneAccess extends AccessibilityService {
                 "expected_text_required",!expected.isEmpty(),"scrolls_completed",scrolls,
                 "scrolls_requested",requestedScrolls,"text",new JSONArray(collectedText),
                 "link_labels",new JSONArray(collectedLinks),"scan_truncated",truncated,
-                "nodes_scanned",scanned,"attempts",attempts,
+                "nodes_scanned",scanned,"attempts",attempts,"strategy",decision,"fallbacks",fallbacks,
+                "url_evidence",urlEvidence,"last_block",lastBlock,
                 "elapsed_ms",SystemClock.elapsedRealtime()-pageStart,"error",reason);
         }
         boolean safeScroll(AccessibilityNodeInfo root,AccessibilityNodeInfo web) {

@@ -579,6 +579,7 @@ class AndroidBrowsePage(BaseModel):
     url: str
     expected_text: str=""
     scrolls: int=0
+    allow_partial: bool=False
 
 def valid_browser_page(page):
     from urllib.parse import urlsplit
@@ -587,19 +588,22 @@ def valid_browser_page(page):
         return (len(page.url)<=1500 and p.scheme=="https" and bool(p.hostname)
             and not p.username and not p.password and not p.fragment
             and p.port in (None,443) and not any(ord(c)<=32 for c in page.url)
-            and 0<=page.scrolls<=3 and len(page.expected_text)<=150)
+            and 0<=page.scrolls<=3 and len(page.expected_text)<=150
+            and (not page.allow_partial or bool(page.expected_text.strip())))
     except ValueError:
         return False
 
 @mcp.tool()
 async def android_browse(agent:str,pages:list[AndroidBrowsePage],auto_task:bool=True)->dict:
-    """Reflex V6 (Android 0.10). One on-device read-only mission for 1–3 explicitly authorized HTTPS URLs, with optional expected visible text and 0–3 scrolls per page (4 total). Direct Chrome intent bypasses omnibox. Verifies visible address, reads bounded visible web text and link labels, scrolls locally and returns one combined report with elapsed times and partial results. Never follows unrequested links or uses an auxiliary model/API. Exact URL verification may reject redirects; no full-page completeness claim. Ten-second server deadline. With auto_task=true, owns and closes a fresh task; false requires your existing task."""
+    """Reflex V11 (Android 0.15): one on-device read-only mission for 1–3 explicitly authorized HTTPS URLs, optional expected visible text and 0–3 scrolls per page (4 total). Automatically switches from fast to deep WebView observation. For explicitly public pages, allow_partial=true plus expected_text permits bounded marker-matched observation if the address is hidden, flagged url_verified=false and ok=false; no scroll on unverified origin. Never accepts a conflicting address, follows unrequested links, or calls an auxiliary model/API. Reports local strategy switches, diagnostic block and times. Ten-second server deadline. With auto_task=true owns and closes a fresh task; otherwise requires existing task. Older clients retain strict URL reading."""
     if not 1<=len(pages)<=3 or any(not valid_browser_page(p) for p in pages) or sum(p.scrolls for p in pages)>4:
         return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use 1–3 valid HTTPS URLs and at most four total scrolls"}
     device,error=android_device(agent)
     if error is not None: return error
     if not device["info"].get("android_browse_v6"):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.10 for local browser missions"}
+    if any(p.allow_partial for p in pages) and not device["info"].get("android_decision_v12"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Partial browser observation requires Android 0.15"}
     tid=None
     started=time.monotonic()
     if auto_task:

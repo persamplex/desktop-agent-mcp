@@ -101,3 +101,6 @@ Sanitized atlas states, edges, score aggregates and verified generic navigation 
 
 ### 0.14.1 stabilization
 A successful exact replay of previously verified guarded recipes is eligible for a composite skill and refreshes reliability. The saved recipe must match the concatenated historical steps and every live step must verify. New recipes still require newly verified postconditions. Parameterized focused-editor typing requires a compatible Android client. No automatic execution from history without a requested goal.
+
+### 0.15.0 local browser recovery
+`android_browse` supports `allow_partial` per explicitly public page, with a nonempty `expected_text` and compatible V12 client. Default is false. Fast/deep strategy switching is automatic. Partial results are flagged `ok=false`, `url_verified=false` and include reasons and elapsed times. No automated interaction on uncertain pages. Existing callers and clients remain compatible.
