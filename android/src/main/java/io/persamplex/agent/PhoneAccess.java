@@ -436,7 +436,29 @@ public final class PhoneAccess extends AccessibilityService {
         } catch (ExecutionException failure) { out=error("Android could not complete this action"); }
         liveFrame=null;
         main.post(() -> {clearTypeTarget();liveBusy=false;if (!liveId.isEmpty()) {liveState("changing");scheduleLive(0);}});
-        try { out.put("device_timing",response("total_ms",SystemClock.elapsedRealtime()-started,
+        long finished=SystemClock.elapsedRealtime()-started;
+        try {
+            AdaptiveStats stats=AdaptiveStats.get(this);
+            String pkg=operation.equals("android_browse")?CHROME_PACKAGE:args.optString("package_id");
+            if(session.authorized() && !protectedPackage(pkg) && validPackage(pkg)){
+                int units=operation.equals("android_browse")?out.optInt("completed_pages"):out.optInt("completed_steps");
+                stats.mission(pkg,operation,out.optBoolean("ok"),finished,units);
+                if(operation.equals("android_batch")){
+                    JSONArray rows=out.optJSONArray("results");
+                    if(rows!=null)for(int i=0;i<rows.length();i++){
+                        JSONObject row=rows.optJSONObject(i);if(row==null||!row.optBoolean("action_accepted")||row.optBoolean("skipped"))continue;
+                        String op=row.optString("op");if(!op.equals("click")&&!op.equals("type"))continue;
+                        JSONArray steps=args.optJSONArray("steps");JSONObject step=steps==null?null:steps.optJSONObject(row.optInt("step",1)-1);
+                        JSONObject timing=row.optJSONObject("timing");
+                        boolean unknown=step==null||step.optString("expect").isEmpty()||(!row.optBoolean("verified")&&!out.optString("error").contains("expected label did not appear"));
+                        long ms=timing==null?finished:timing.optLong("search_and_action_ms")+timing.optLong("verify_ms");
+                        stats.action(pkg,op,row.optString("resolver"),row.optBoolean("verified"),unknown,ms);
+                    }
+                }
+            }
+            stats.flush();
+        }catch(RuntimeException ignored){}
+        try { out.put("device_timing",response("total_ms",finished,
             "ui_queue_ms",uiStarted[0]==0?-1:uiStarted[0]-started,
             "event_wakes",Math.max(0,uiWakeCount-wakes[0]))); } catch (JSONException ignored) {}
         return out;
@@ -1078,7 +1100,7 @@ public final class PhoneAccess extends AccessibilityService {
                 startBatch(session,args,result,expires);
                 return;
             case "android_atlas_clear":
-                atlas.clear();result.complete(response("ok",true,"local_memory_cleared",true));return;
+                atlas.clear();AdaptiveStats.get(this).clear();result.complete(response("ok",true,"local_memory_cleared",true));return;
             case "android_browse":
                 new BrowserMission(session,args,result,expires).start();
                 return;
@@ -1228,10 +1250,37 @@ public final class PhoneAccess extends AccessibilityService {
     private boolean enoughExact(ExactSearch search,String op) {
         return search.nodes.size()>=(op.equals("wait")||op.equals("selected")?1:2);
     }
+    private String matchEvidence(AccessibilityNodeInfo n,String term) {
+        if("@focused_editor".equals(term))return "focus";
+        if(normalized(cap(n.getText(),1000)).equals(term))return "text";
+        if(normalized(cap(n.getContentDescription(),240)).equals(term))return "description";
+        if(n.isEditable() && normalized(cap(n.getHintText(),240)).equals(term))return "hint";
+        return "semantic";
+    }
+    private void recordProbe(AccessibilityNodeInfo root,String term,String op,ExactSearch search,long start) {
+        HubService hub=HubService.current;
+        if(hub==null || !hub.authorized() || protectedWindow(root) || hasSensitiveFocus(root))return;
+        try {AdaptiveStats.get(this).probe(foreground(root),op,search.source,SystemClock.elapsedRealtime()-start,
+            search.nodes.size(),search.incomplete,search.nodes.size()==1?matchEvidence(search.nodes.get(0),term):null);}
+        catch(RuntimeException ignored){}
+    }
+    private ExactSearch nativeExact(AccessibilityNodeInfo root,String wanted,String term,String op) {
+        ExactSearch search=new ExactSearch();
+        List<AccessibilityNodeInfo> candidates=root.findAccessibilityNodeInfosByText(wanted);
+        if(candidates!=null)for(AccessibilityNodeInfo node:candidates){
+            if(node==null)continue;boolean keep=false;
+            try{
+                keep=!enoughExact(search,op)&&eligibleExact(node,root.getWindowId(),term,op)&&distinctExact(search.nodes,node);
+                if(keep)search.nodes.add(node);
+            }finally{if(!keep)node.recycle();}
+        }
+        return search;
+    }
     private ExactSearch exactNodes(AccessibilityNodeInfo root,String wanted,String op,long deadline) {
         String term=normalized(wanted);
         ExactSearch search=new ExactSearch();
         boolean chrome=foreground(root).startsWith("com.android.chrome");
+        long started=SystemClock.elapsedRealtime();
         if("@focused_editor".equals(term)) {
             search.source="focused_editor";
             AccessibilityNodeInfo node=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
@@ -1239,29 +1288,34 @@ public final class PhoneAccess extends AccessibilityService {
                 if(eligibleExact(node,root.getWindowId(),term,op))search.nodes.add(node);
                 else node.recycle();
             }
-            return search;
+            recordProbe(root,term,op,search,started);return search;
         }
-        // Preserve the cheap native search for ordinary Android apps. Chrome
-        // often returns no virtual web nodes from findAccessibilityNodeInfosByText.
-        if (!chrome) {
-            List<AccessibilityNodeInfo> candidates=root.findAccessibilityNodeInfosByText(wanted);
-            if (candidates!=null) for (AccessibilityNodeInfo node:candidates) {
-                if (node==null) continue;
-                boolean keep=false;
-                try {
-                    keep=!enoughExact(search,op) && eligibleExact(node,root.getWindowId(),term,op)
-                        && distinctExact(search.nodes,node);
-                    if (keep) search.nodes.add(node);
-                } finally { if (!keep) node.recycle(); }
-            }
-            if (!search.nodes.isEmpty()) return search;
+        boolean read=op.equals("wait")||op.equals("selected");
+        String preference=AdaptiveStats.get(this).choose(foreground(root),op,chrome,read);
+        boolean nativeFirst="native".equals(preference);
+        // Learning only chooses a resolver order. It never authorizes a
+        // mutation from a score or changes any eligibility requirement.
+        if(nativeFirst){
+            search=nativeExact(root,wanted,term,op);
+            recordProbe(root,term,op,search,started);
+            if(!search.nodes.isEmpty())return search;
         }
+        started=SystemClock.elapsedRealtime();
         search.source="tree";
         Rect frame=new Rect(); root.getBoundsInScreen(frame);
         ScanBudget budget=new ScanBudget(deadline,1800);
         try {
             scanExact(root,root.getWindowId(),frame,term,op,search,budget,0,chrome);
             search.incomplete=budget.truncated;
+            recordProbe(root,term,op,search,started);
+            // Alternate read strategy only before a dispatch, within the
+            // same deadline. A truncated mutation search remains unknown.
+            if(!nativeFirst && read && search.nodes.isEmpty() && SystemClock.elapsedRealtime()+80<deadline){
+                long nstart=SystemClock.elapsedRealtime();
+                ExactSearch alt=nativeExact(root,wanted,term,op);
+                recordProbe(root,term,op,alt,nstart);
+                if(!alt.nodes.isEmpty())return alt;
+            }
             return search;
         } catch (RuntimeException failure) {
             recycleNodes(search.nodes);

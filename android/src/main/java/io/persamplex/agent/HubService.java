@@ -285,7 +285,7 @@ public final class HubService extends Service {
                         "native_supported",PhoneAccess.current!=null,"file_supported",false,"file_enabled",false,
                         "terminal_supported",false,"terminal_enabled",false,"client_version","android-"+BuildConfig.VERSION_NAME,
                         "android_app_tools",true,"android_find_elements",true,"android_observe",true,
-                        "android_fast_dispatch",true,"android_batch",true,"android_ui_cache",true,"android_workflow_v2",true,"android_reflex_v3",true,"android_reflex_v4",true,"android_reflex_v5",true,"android_browse_v6",true,"android_live_v7",true,"android_atlas_v8",true,"android_learning_v9",true,"android_skills_v10",true,"android_stable_v11",true,"android_decision_v12",true,"android_page_report",true,"task_state_supported",true,"overlay_visible",island!=null,
+                        "android_fast_dispatch",true,"android_batch",true,"android_ui_cache",true,"android_workflow_v2",true,"android_reflex_v3",true,"android_reflex_v4",true,"android_reflex_v5",true,"android_browse_v6",true,"android_live_v7",true,"android_atlas_v8",true,"android_learning_v9",true,"android_skills_v10",true,"android_stable_v11",true,"android_decision_v12",true,"android_adaptive_v13",true,"android_page_report",true,"task_state_supported",true,"overlay_visible",island!=null,
                         "battery_exempt",getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
                     JSONObject beat=object("type","heartbeat","sent",sent,"info",info);
                     if (preview!=null) beat.put("preview_ack",preview);

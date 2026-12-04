@@ -64,6 +64,9 @@ public final class MainActivity extends Activity {
         status.setPadding(dp(12),dp(11),dp(12),dp(11));
         status.setBackground(shape(CARD,9,true));
         add(content,status,13);
+        Button learningLab=button("Learning lab · Performance & indexers",true);
+        learningLab.setOnClickListener(v -> startActivity(new Intent(this,LearningActivity.class)));
+        add(content,learningLab,13);
 
         LinearLayout connection=card();
         add(connection,label("Server URL",13,TEXT),6);
