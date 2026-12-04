@@ -10,7 +10,7 @@ Debug builds install on Android 11 and later. To update an existing release inst
 
 Register the phone in Desktop Agent Hub. Enter its WebSocket URL and device key, then enable Desktop Agent Hub in Android Accessibility and grant **Allow remote screen control** in the app. Battery exemption and the floating island are optional. Green labels indicate enabled permissions or options in the app.
 
-The Android client checks for commands every 300 ms while control is ready and roughly once per second while control is unavailable. It sends action results without waiting for the next scheduled heartbeat. The server continues to check local control and enrollment for every command.
+The Android client checks for commands every 150 ms while control is ready and roughly once per second while control is unavailable. It sends action results without waiting for the next scheduled heartbeat. The server continues to check local control and enrollment for every command.
 
 See [server-side setup](../server-side/README.md#android-tools-and-mcpjungle) for Android tools and gateway registration.
 
@@ -22,3 +22,7 @@ Android source changes on main trigger the Android build workflow. Download the 
 A main-branch build publishes an upgrade-compatible release when ANDROID_KEYSTORE_B64 and ANDROID_KEYSTORE_PASSWORD are configured as Actions secrets. Use the existing PKCS12 release key with alias local-agent. Without both secrets the main-branch artifact includes an unsigned release APK for external signing and a debug APK with a separate signing identity. The debug APK installs alongside the production app with a separate package ID.
 
 Call agent_task_start before using control tools and agent_task_end afterward. The floating island shows the active task between commands. Use android_observe for the accessibility pass, a refreshed deeper scan, and then an optional screenshot of the same foreground window.
+
+## Android 0.4.3
+
+Deeper time-bounded accessibility scans for Chrome, compact trees that omit off-screen leaves, local label/resource-ID lookup (including Persian character normalization), and a bounded post-action settling period. Coordinate taps return a fresh inspection as well. A label miss no longer automatically triggers a screenshot; request a screenshot explicitly when needed. These are accessibility improvements, not direct access to Chrome's DOM.

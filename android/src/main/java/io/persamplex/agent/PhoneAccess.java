@@ -26,7 +26,13 @@ public final class PhoneAccess extends AccessibilityService {
         }
     }
     @Override protected void onServiceConnected() { current=this; }
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
+    private long lastUiChange;
+    private String lastUiPackage="";
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event==null || event.getPackageName()==null) return;
+        lastUiPackage=event.getPackageName().toString();
+        lastUiChange=SystemClock.elapsedRealtime();
+    }
     @Override public void onInterrupt() {}
     @Override public boolean onUnbind(Intent intent) {
         clearService();
@@ -82,32 +88,81 @@ public final class PhoneAccess extends AccessibilityService {
     private String signature(AccessibilityNodeInfo node) {
         return node.getClassName()+"|"+node.getViewIdResourceName()+"|"+cap(node.getText(),200)+"|"+cap(node.getContentDescription(),200);
     }
-    private JSONObject tree(AccessibilityNodeInfo node,String window,List<Integer> path,int[] count,int depth) {
-        count[0]++;
-        if (sensitive(node)) return response("role","protected","name","Protected field");
-        Rect bounds=new Rect(); node.getBoundsInScreen(bounds);
+    private String label(AccessibilityNodeInfo node) {
+        String name=cap(node.getText(),node.isEditable()?1000:240);
+        if (name.isEmpty()) name=cap(node.getContentDescription(),240);
+        if (name.isEmpty() && node.isEditable()) name=cap(node.getHintText(),240);
+        return name;
+    }
+    private String normalized(String value) {
+        return value.replace('ي','ی').replace('ك','ک').replace('\u200c',' ')
+            .trim().toLowerCase(Locale.ROOT).replaceAll("\\s+"," ");
+    }
+    private boolean clickable(AccessibilityNodeInfo node) {
+        return node.isClickable() || (node.getActions() & AccessibilityNodeInfo.ACTION_CLICK)!=0;
+    }
+    private boolean actionable(AccessibilityNodeInfo node,String name) {
+        return node.isEnabled() && (clickable(node) || node.isEditable() ||
+            (node.isFocusable() && !name.isEmpty()) || (node.getActions() & AccessibilityNodeInfo.ACTION_SELECT)!=0);
+    }
+    private JSONArray states(AccessibilityNodeInfo node) {
         JSONArray states=new JSONArray();
         if (node.isFocused()) states.put("focused");
         if (node.isSelected()) states.put("selected");
         if (node.isEditable()) states.put("editable");
+        if (clickable(node)) states.put("clickable");
+        if (node.isScrollable()) states.put("scrollable");
+        if (node.isCheckable()) states.put(node.isChecked()?"checked":"unchecked");
         if (!node.isEnabled()) states.put("disabled");
-        String name=cap(node.getText(),240);
-        if (name.isEmpty()) name=cap(node.getContentDescription(),240);
-        JSONObject data=response("role",cap(node.getClassName(),120),"name",name,"states",states,"visible",node.isVisibleToUser(),
+        return states;
+    }
+    private static final class ScanBudget {
+        final long until;
+        final int maxNodes;
+        int visited;
+        boolean truncated;
+        ScanBudget(long until,int maxNodes) { this.until=until; this.maxNodes=maxNodes; }
+        boolean exhausted() {
+            if (visited>=maxNodes || SystemClock.elapsedRealtime()>=until) {
+                truncated=true; return true;
+            }
+            return false;
+        }
+    }
+    private JSONObject tree(AccessibilityNodeInfo node,String window,List<Integer> path,ScanBudget budget) {
+        if (budget.exhausted()) return null;
+        budget.visited++;
+        if (sensitive(node)) return response("role","protected","name","Protected field");
+        Rect bounds=new Rect(); node.getBoundsInScreen(bounds);
+        String name=label(node);
+        boolean visible=node.isVisibleToUser() && !bounds.isEmpty();
+        boolean action=visible && actionable(node,name);
+        JSONArray children=new JSONArray();
+        int childCount=node.getChildCount();
+        for (int i=0;i<childCount;i++) {
+            if (path.size()>=44 || budget.exhausted()) { budget.truncated=true; break; }
+            AccessibilityNodeInfo child=node.getChild(i);
+            if (child==null) continue;
+            path.add(i);
+            try {
+                JSONObject value=tree(child,window,path,budget);
+                if (value!=null) children.put(value);
+            } finally { path.remove(path.size()-1); child.recycle(); }
+        }
+        // Eliminate offscreen leaves and anonymous wrapper chains without losing
+        // their original accessibility paths, which still back each action ref.
+        if (!path.isEmpty() && !action && !node.isScrollable() && (name.isEmpty() || !visible)) {
+            if (children.length()==0) return null;
+            if (children.length()==1) return children.optJSONObject(0);
+        }
+        JSONObject data=response("role",cap(node.getClassName(),120),"name",visible?name:"",
+            "states",states(node),"visible",visible,
             "bounds",response("x",bounds.left,"y",bounds.top,"width",bounds.width(),"height",bounds.height()));
         try {
-            if (node.isVisibleToUser() && node.isEnabled() && (node.isClickable() || node.isEditable() || node.isFocusable() || (node.getActions() & AccessibilityNodeInfo.ACTION_SELECT)!=0)) {
+            if (action) {
                 String ref="a"+UUID.randomUUID().toString().replace("-","");
                 refs.put(ref,new Target(window,signature(node),path));
                 data.put("ref_id",ref);
-            }
-            JSONArray children=new JSONArray();
-            for (int i=0;depth<20 && i<node.getChildCount() && count[0]<230;i++) {
-                AccessibilityNodeInfo child=node.getChild(i);
-                if (child==null) continue;
-                path.add(i);
-                try { children.put(tree(child,window,path,count,depth+1)); }
-                finally { path.remove(path.size()-1); child.recycle(); }
             }
             if (children.length()>0) data.put("children",children);
         } catch (JSONException failure) { throw new IllegalStateException(failure); }
@@ -116,26 +171,31 @@ public final class PhoneAccess extends AccessibilityService {
     private JSONObject snapshot(HubService session,AccessibilityNodeInfo root) {
         refs.clear();
         snapshotSession=session;
-        int[] count={0};
-        JSONObject rootData=tree(root,window(root),new ArrayList<>(),count,0);
+        boolean chrome=foreground(root).startsWith("com.android.chrome");
+        ScanBudget budget=new ScanBudget(SystemClock.elapsedRealtime()+(chrome?1000:700),chrome?850:450);
+        JSONObject rootData=tree(root,window(root),new ArrayList<>(),budget);
         return response("ok",true,"data",response("window_id",window(root),"app",foreground(root),
-            "tree",rootData,"truncated",count[0]>=230));
+            "tree",rootData==null?new JSONObject():rootData,"truncated",budget.truncated,"nodes_scanned",budget.visited));
     }
     private JSONObject findElements(HubService session,AccessibilityNodeInfo root,String query,int limit) {
-        String term=query.trim().toLowerCase(Locale.ROOT);
+        String term=normalized(query);
         if (term.isEmpty() || term.length()>100 || limit<1 || limit>30)
             return failure("INVALID_ARGUMENT","Use a label containing 1–100 characters and a limit of 1–30.");
-        JSONObject full=snapshot(session,root).optJSONObject("data");
+        refs.clear();
+        snapshotSession=session;
         JSONArray elements=new JSONArray();
-        collectMatches(full.optJSONObject("tree"),term,limit,elements);
+        int[] visited={0};
+        long deadline=SystemClock.elapsedRealtime()+1100;
+        deepScan(root,window(root),term,limit,elements,new ArrayList<>(),visited,deadline);
         return response("ok",true,"window_id",window(root),"foreground",foreground(root),
-            "elements",elements,"scan_truncated",full.optBoolean("truncated"),"limit_reached",elements.length()==limit);
+            "elements",elements,"scan_truncated",visited[0]>=1400 || SystemClock.elapsedRealtime()>=deadline,
+            "limit_reached",elements.length()==limit);
     }
     private void collectMatches(JSONObject node,String term,int limit,JSONArray out) {
         if (node==null || out.length()>=limit) return;
         String name=node.optString("name");
         if (node.optBoolean("visible") && !node.optString("role").equals("protected")
-            && name.toLowerCase(Locale.ROOT).contains(term)) {
+            && normalized(name).contains(term)) {
             JSONObject match=response("name",name,"role",node.optString("role"),"bounds",node.optJSONObject("bounds"),
                 "states",node.optJSONArray("states"));
             try {
@@ -169,7 +229,7 @@ public final class PhoneAccess extends AccessibilityService {
     }
 
     private void observe(HubService session,JSONObject args,CompletableFuture<JSONObject> result,long expires) {
-        String query=args.optString("query").trim().toLowerCase(Locale.ROOT);
+        String query=normalized(args.optString("query"));
         int limit=args.optInt("limit",12);
         if (query.length()>100 || limit<1 || limit>30) {
             result.complete(failure("INVALID_ARGUMENT","Use up to 100 query characters and a limit of 1–30."));
@@ -191,18 +251,19 @@ public final class PhoneAccess extends AccessibilityService {
                 result.complete(failure("FOREGROUND_CHANGED","Foreground app changed. Inspect the screen again."));
                 return;
             }
-            JSONObject data=snapshot(session,root).optJSONObject("data");
-            JSONObject first=data.optJSONObject("tree");
-            if (query.isEmpty() && hasObservableChild(first)) {
-                result.complete(response("ok",true,"source","accessibility","data",data));
-                return;
-            }
-            if (!query.isEmpty()) {
-                JSONArray matches=new JSONArray();
-                collectMatches(first,query,limit,matches);
-                if (matches.length()>0) {
+            if (query.isEmpty()) {
+                JSONObject data=snapshot(session,root).optJSONObject("data");
+                if (hasObservableChild(data.optJSONObject("tree"))) {
+                    result.complete(response("ok",true,"source","accessibility","data",data));
+                    return;
+                }
+            } else {
+                JSONObject found=findElements(session,root,query,limit);
+                JSONArray matches=found.optJSONArray("elements");
+                if (matches!=null && matches.length()>0) {
                     result.complete(response("ok",true,"source","accessibility","window_id",expected,
-                        "foreground",foreground(root),"elements",matches));
+                        "foreground",foreground(root),"elements",matches,
+                        "scan_truncated",found.optBoolean("scan_truncated")));
                     return;
                 }
             }
@@ -211,6 +272,7 @@ public final class PhoneAccess extends AccessibilityService {
     }
 
     private boolean hasObservableChild(JSONObject tree) {
+        if (tree==null) return false;
         JSONArray children=tree.optJSONArray("children");
         if (children==null) return false;
         for (int i=0;i<children.length();i++) {
@@ -248,14 +310,17 @@ public final class PhoneAccess extends AccessibilityService {
                 refs.clear();
                 snapshotSession=session;
                 JSONArray matches=new JSONArray();
-                long searchUntil=Math.min(expires-1200,SystemClock.elapsedRealtime()+650);
+                long searchUntil=Math.min(expires-700,SystemClock.elapsedRealtime()+1100);
                 deepScan(root,actual,query,limit,matches,new ArrayList<>(),new int[]{0},searchUntil);
                 if (matches.length()>0) {
                     result.complete(response("ok",true,"source","deep_accessibility","window_id",actual,
                         "foreground",foreground(root),"elements",matches));
                     return;
                 }
-                if (!args.optBoolean("screenshot_fallback",true)) {
+                // A missing label is not evidence that accessibility is broken.
+                // Return the no-match result, instead of automatically capturing
+                // the entire screen for every unsuccessful text search.
+                if (!query.isEmpty() || !args.optBoolean("screenshot_fallback",true)) {
                     result.complete(response("ok",true,"source","deep_accessibility","window_id",actual,
                         "foreground",foreground(root),"elements",matches));
                     return;
@@ -271,21 +336,20 @@ public final class PhoneAccess extends AccessibilityService {
         }
     }
 
-    // Search from the end of the freshly acquired tree and also match resource IDs.
-    // The usual tree walk starts at the beginning and may hit its node budget first.
+    // Search locally, matching labels and resource IDs without constructing a
+    // complete JSON tree. Keep the actual path and reject stale element refs.
     private void deepScan(AccessibilityNodeInfo node,String windowId,String query,int limit,JSONArray out,
                           List<Integer> path,int[] visited,long deadline) {
-        if (visited[0]++>=850 || out.length()>=limit || SystemClock.elapsedRealtime()>=deadline || sensitive(node)) return;
-        String name=cap(node.getText(),240);
-        if (name.isEmpty()) name=cap(node.getContentDescription(),240);
+        if (visited[0]++>=1400 || out.length()>=limit || SystemClock.elapsedRealtime()>=deadline || sensitive(node)) return;
+        String name=label(node);
         String resourceId=cap(node.getViewIdResourceName(),160);
-        String searchable=(name+" "+resourceId).toLowerCase(Locale.ROOT);
-        boolean actionable=node.isEnabled() && (node.isClickable() || node.isEditable() || node.isFocusable() || (node.getActions() & AccessibilityNodeInfo.ACTION_SELECT)!=0);
+        String searchable=normalized(name+" "+resourceId);
+        boolean actionable=actionable(node,name);
         Rect bounds=new Rect(); node.getBoundsInScreen(bounds);
         if (!path.isEmpty() && node.isVisibleToUser() && !bounds.isEmpty() &&
             (query.isEmpty() ? actionable || !name.isEmpty() : searchable.contains(query))) {
             JSONObject match=response("name",name,"role",cap(node.getClassName(),120),"resource_id",resourceId,
-                "bounds",response("x",bounds.left,"y",bounds.top,"width",bounds.width(),"height",bounds.height()));
+                "states",states(node),"bounds",response("x",bounds.left,"y",bounds.top,"width",bounds.width(),"height",bounds.height()));
             if (actionable) {
                 String ref="a"+UUID.randomUUID().toString().replace("-","");
                 refs.put(ref,new Target(windowId,signature(node),path));
@@ -294,9 +358,10 @@ public final class PhoneAccess extends AccessibilityService {
             }
             out.put(match);
         }
-        if (path.size()>=36) return;
-        for (int i=node.getChildCount()-1;i>=0 && visited[0]<850 && out.length()<limit
-            && SystemClock.elapsedRealtime()<deadline;i--) {
+        if (path.size()>=44) return;
+        int childCount=node.getChildCount();
+        for (int i=0;i<childCount && visited[0]<1400 && out.length()<limit
+            && SystemClock.elapsedRealtime()<deadline;i++) {
             AccessibilityNodeInfo child=node.getChild(i);
             if (child==null) continue;
             path.add(i);
@@ -346,14 +411,42 @@ public final class PhoneAccess extends AccessibilityService {
             }
             refs.clear();
             if (!success) return error("Android rejected the element action");
-            if (!args.optBoolean("inspect_after",true)) return response("ok",true,"action",response("ok",true));
-            AccessibilityNodeInfo fresh=getRootInActiveWindow();
-            if (fresh==null) return response("ok",true,"inspection",error("No current window"));
-            try {
-                return response("ok",true,"action",response("ok",true),"inspection",
-                    protectedWindow(fresh) ? error("Protected window") : snapshot(session,fresh));
-            } finally { fresh.recycle(); }
+            return response("ok",true,"action",response("ok",true));
         } finally { if (node!=null) node.recycle(); }
+    }
+    // Accessibility ACTION_CLICK being accepted does not mean Chrome has
+    // rendered the next page yet. Return a fresh inspection after a short
+    // bounded quiet period, and never issue a second click automatically.
+    private void finishAction(HubService session,JSONObject args,JSONObject action,
+                              String packageId,CompletableFuture<JSONObject> result,long expires) {
+        if (!action.optBoolean("ok") || !args.optBoolean("inspect_after",true)) {
+            result.complete(action); return;
+        }
+        long now=SystemClock.elapsedRealtime();
+        long latest=Math.min(expires-1100,now+650);
+        long delay=packageId.startsWith("com.android.chrome")?200:90;
+        main.postDelayed(() -> inspectAfterAction(session,action,packageId,result,latest),Math.max(0,Math.min(delay,latest-now)));
+    }
+    private void inspectAfterAction(HubService session,JSONObject action,String packageId,
+                                    CompletableFuture<JSONObject> result,long latest) {
+        if (result.isDone()) return;
+        if (!session.authorized() || current!=this) {
+            result.complete(failure("CONTROL_UNAVAILABLE","Control changed after action dispatch.")); return;
+        }
+        long now=SystemClock.elapsedRealtime();
+        if (now<latest && packageId.equals(lastUiPackage) && now-lastUiChange<90) {
+            main.postDelayed(() -> inspectAfterAction(session,action,packageId,result,latest),Math.min(90,latest-now));
+            return;
+        }
+        AccessibilityNodeInfo fresh=observationRoot();
+        try {
+            action.put("inspection",fresh==null ? error("No current window") :
+                protectedWindow(fresh) ? error("Protected window") : snapshot(session,fresh));
+            action.put("inspection_state",now>=latest?"deadline":"settled");
+            result.complete(action);
+        } catch (Exception failure) {
+            result.complete(response("ok",true,"action",action,"inspection",error("Post-action inspection unavailable")));
+        } finally { if (fresh!=null) fresh.recycle(); }
     }
     private boolean setText(AccessibilityNodeInfo node,String value) {
         if (!node.isEditable() || sensitive(node) || value.length()>8000) return false;
@@ -404,7 +497,7 @@ public final class PhoneAccess extends AccessibilityService {
                 case "native_focus":
                 case "native_select":
                 case "native_select_all":
-                    result.complete(mutate(session,root,args,op,expires)); break;
+                    finishAction(session,args,mutate(session,root,args,op,expires),foreground(root),result,expires); break;
                 case "screen_info":
                     Rect frame=new Rect(); root.getBoundsInScreen(frame);
                     Rect display=getSystemService(android.view.WindowManager.class).getCurrentWindowMetrics().getBounds();
@@ -420,7 +513,7 @@ public final class PhoneAccess extends AccessibilityService {
                     refs.clear();
                     break;
                 case "mouse":
-                    tap(root,args,result); break;
+                    tap(session,root,args,result,expires); break;
                 case "screenshot":
                     if (args.optInt("screen",0)!=0) { result.complete(error("Only screen 0 is available")); break; }
                     if (hasSensitiveFocus(root)) { result.complete(error("Protected input is focused")); break; }
@@ -430,16 +523,19 @@ public final class PhoneAccess extends AccessibilityService {
             }
         } finally { root.recycle(); }
     }
-    private void tap(AccessibilityNodeInfo root,JSONObject args,CompletableFuture<JSONObject> result) {
+    private void tap(HubService session,AccessibilityNodeInfo root,JSONObject args,CompletableFuture<JSONObject> result,long expires) {
         if (!args.optString("action").equals("click")) { result.complete(error("Android supports taps. Set action to click.")); return; }
         Rect bounds=new Rect(); root.getBoundsInScreen(bounds);
         int x=args.optInt("x",-1),y=args.optInt("y",-1);
         if (!bounds.contains(x,y)) { result.complete(error("Tap is outside the foreground app")); return; }
+        String packageId=foreground(root);
         Path path=new Path(); path.moveTo(x,y);
         refs.clear();
         boolean accepted=dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path,0,45)).build(),
             new GestureResultCallback() {
-                @Override public void onCompleted(GestureDescription gesture) { result.complete(response("ok",true,"action","click","x",x,"y",y)); }
+                @Override public void onCompleted(GestureDescription gesture) {
+                    finishAction(session,args,response("ok",true,"action","click","x",x,"y",y),packageId,result,expires);
+                }
                 @Override public void onCancelled(GestureDescription gesture) { result.complete(error("Tap was cancelled")); }
             },main);
         if (!accepted) result.complete(error("Android refused the tap"));
@@ -459,7 +555,7 @@ public final class PhoneAccess extends AccessibilityService {
             if (!validPackage(name) || protectedPackage(name) || labels.containsKey(name)) continue;
             labels.put(name,cap(pm.getApplicationLabel(row.activityInfo.applicationInfo),150));
         }
-        String term=query.trim().toLowerCase(Locale.ROOT);
+        String term=normalized(query);
         List<Map.Entry<String,String>> matches=new ArrayList<>(labels.entrySet());
         matches.removeIf(row -> !row.getKey().toLowerCase(Locale.ROOT).contains(term)
             && !row.getValue().toLowerCase(Locale.ROOT).contains(term));

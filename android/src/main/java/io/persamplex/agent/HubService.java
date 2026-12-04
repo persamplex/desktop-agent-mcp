@@ -23,7 +23,7 @@ public final class HubService extends Service {
     private volatile WebSocketClient socket;
     private volatile boolean stopped;
     private volatile boolean control;
-    private static final long CONTROL_HEARTBEAT_MS=300, IDLE_HEARTBEAT_MS=950;
+    private static final long CONTROL_HEARTBEAT_MS=150, IDLE_HEARTBEAT_MS=950;
     private boolean started;
     private Thread worker;
     private WindowManager wm;
