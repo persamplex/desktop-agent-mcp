@@ -82,10 +82,10 @@ public final class PhoneAccess extends AccessibilityService {
     private volatile JSONObject liveFrame;
     private String liveId="",livePackage="";
     private HubService liveSession;
-    private long liveUntil,liveLastCapture,liveSequence;
+    private long liveUntil,liveLastCapture,liveSequence,liveScheduledAt;
     private boolean liveBusy;
     private final Map<String,Target> liveTargets=new HashMap<>();
-    private final Runnable liveCapture=this::captureLive;
+    private final Runnable liveCapture=() -> {liveScheduledAt=0;captureLive();};
     JSONObject liveFrame() { return liveFrame; }
     void configureLive(HubService session,JSONObject config,long ping) {
         main.post(() -> {
@@ -100,7 +100,7 @@ public final class PhoneAccess extends AccessibilityService {
             liveId=id;livePackage=pkg;liveSession=session;liveUntil=SystemClock.elapsedRealtime()+remaining;
             if (changed) {
                 liveFrame=null;liveTargets.clear();liveSequence=0;liveLastCapture=0;
-                main.removeCallbacks(liveCapture);scheduleLive(0);
+                main.removeCallbacks(liveCapture);liveScheduledAt=0;scheduleLive(0);
             } else if (!main.hasCallbacks(liveCapture)) scheduleLive(0);
         });
     }
@@ -108,7 +108,7 @@ public final class PhoneAccess extends AccessibilityService {
         main.post(() -> { if (liveSession==session) stopLive(); });
     }
     private void stopLive() {
-        main.removeCallbacks(liveCapture);
+        main.removeCallbacks(liveCapture);liveScheduledAt=0;
         liveId="";livePackage="";liveSession=null;liveUntil=0;liveFrame=null;liveTargets.clear();
     }
     private boolean liveAllowed() {
@@ -118,9 +118,11 @@ public final class PhoneAccess extends AccessibilityService {
     }
     private void scheduleLive(long delay) {
         if (liveId.isEmpty()) return;
-        main.removeCallbacks(liveCapture);
         long now=SystemClock.elapsedRealtime();
-        main.postDelayed(liveCapture,Math.max(delay,liveLastCapture+350-now));
+        long due=Math.max(now+delay,liveLastCapture+350);
+        if (liveScheduledAt!=0 && liveScheduledAt<=due && main.hasCallbacks(liveCapture)) return;
+        main.removeCallbacks(liveCapture);liveScheduledAt=due;
+        main.postDelayed(liveCapture,Math.max(0,due-now));
     }
     private void liveState(String state) {
         JSONObject old=liveFrame;
@@ -295,7 +297,8 @@ public final class PhoneAccess extends AccessibilityService {
         main.post(() -> {
             clearUiCheck();
             liveBusy=true;
-            main.removeCallbacks(liveCapture);
+            main.removeCallbacks(liveCapture);liveScheduledAt=0;
+            if (!liveId.isEmpty() && !operation.equals("android_live_click")) liveState("changing");
             strictReflex=false;
             activeReflexStep=0;
             uiStarted[0]=SystemClock.elapsedRealtime();
@@ -313,6 +316,7 @@ public final class PhoneAccess extends AccessibilityService {
             out=error("Action deadline reached");
             result.complete(out);
         } catch (ExecutionException failure) { out=error("Android could not complete this action"); }
+        liveFrame=null;
         main.post(() -> {liveBusy=false;if (!liveId.isEmpty()) {liveState("changing");scheduleLive(0);}});
         try { out.put("device_timing",response("total_ms",SystemClock.elapsedRealtime()-started,
             "ui_queue_ms",uiStarted[0]==0?-1:uiStarted[0]-started,

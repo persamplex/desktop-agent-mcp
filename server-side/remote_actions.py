@@ -275,7 +275,11 @@ def live_heartbeat(c,agent,msg,reply,task):
     if not row or row[0]!=task[0] or row[3]<=time.time(): return
     tid,sid,package,expires,revision,raw=row
     update=msg.get("live_ui")
-    if isinstance(update,dict) and update.get("stream_id")==sid:
+    # Never serve the pre-action frame once a job is dispatched.
+    if busy(c,agent):
+        if raw: c.execute("UPDATE live_ui SET received=0,revision=-1,frame='',delta='' WHERE agent=? AND id=?",(agent,sid))
+        revision=-1
+    elif isinstance(update,dict) and update.get("stream_id")==sid:
         try:
             frame,delta,age=live_apply(json.loads(raw) if raw else None,update,package)
             new_revision=frame["revision"]
