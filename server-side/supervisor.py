@@ -488,12 +488,13 @@ def live_device(agent):
     return device,None
 
 @mcp.tool()
-async def android_live_start(agent:str,task_id:str,package_id:str,seconds:int=60,learn:bool=False)->dict:
-    """Opt in to live element updates for one explicitly authorized foreground Android app, only during your existing task. Bounded 10–120 seconds, no screenshots or editable values. Start a task and open the intended app first. Stop the stream or end the task when done."""
+async def android_live_start(agent:str,task_id:str,package_id:str,seconds:int=60,learn:bool|None=None)->dict:
+    """Start live element updates for one explicitly authorized foreground Android app during an existing task. V9 automatically learns structural states and action outcomes unless learn=false; older clients retain their prior default. Bounded 10–120 seconds, no screenshots or editable values. Start a task and open the intended app first. Stop the stream or end the task when done."""
     if not re.fullmatch(r"[a-f0-9]{24}",task_id) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+",package_id) or len(package_id)>255 or not 10<=seconds<=120:
         return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an existing task, observed package, and 10–120 seconds"}
     device,error=live_device(agent)
     if error is not None:return error
+    if learn is None:learn=bool(device["info"].get("android_learning_v9"))
     if learn and not device["info"].get("android_atlas_v8"):return {"ok":False,"error":"Android 0.12 is required for opt-in structural learning"}
     return await asyncio.to_thread(live_start,device["id"],task_id,package_id,seconds,learn)
 
@@ -513,16 +514,21 @@ async def android_live_read(agent:str,stream_id:str,since_revision:int|None=None
         await asyncio.sleep(.05)
 
 @mcp.tool()
-async def android_live_click(agent:str,stream_id:str,revision:int,element_id:str)->dict:
-    """Click one selectable control from the current ready live revision. Phone validates the exact window, path, signature and permissions again before dispatch. No retry on rejection. Acceptance is not proof of the next page; read a fresh stream revision or use a verified Reflex chain."""
-    if not re.fullmatch(r"[a-f0-9]{24}",stream_id) or not re.fullmatch(r"[a-f0-9]{32}",element_id) or revision<1:
-        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an observed live element and revision"}
+async def android_live_click(agent:str,stream_id:str,revision:int,element_id:str,expect:str="",expect_selected:bool=False,wait_ms:int=1800)->dict:
+    """Click an observed selectable control. V9 optional expect and expect_selected verify a newly appearing exact visible label or selected/checked state locally. Learn separately from verified transitions, accepted clicks, and rejected clicks. No retry after dispatch. No expected state means acceptance only. Never infer permission from a score."""
+    if not re.fullmatch(r"[a-f0-9]{24}",stream_id) or not re.fullmatch(r"[a-f0-9]{32}",element_id) or revision<1 or len(expect)>150 or not 100<=wait_ms<=4000 or (expect_selected and not expect.strip()):
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an observed live element, revision and bounded postcondition"}
     device,error=live_device(agent)
     if error is not None:return error
     frame=await asyncio.to_thread(live_read,device["id"],stream_id)
     if frame.get("state")!="ready" or frame.get("revision")!=revision or not any(e.get("id")==element_id and e.get("selectable") for e in frame.get("elements",[])):
         return {"ok":False,"error_code":"LIVE_STALE","error":"Live element unavailable; read current stream"}
-    return await android_action(agent,"android_live_click",{"stream_id":stream_id,"revision":revision,"element_id":element_id,"window_id":frame["window_id"],"label":"Selecting live element"})
+    if expect and not device["info"].get("android_learning_v9"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Verified live clicks require Android 0.13"}
+    result=await android_action(agent,"android_live_click",{"stream_id":stream_id,"revision":revision,"element_id":element_id,"window_id":frame["window_id"],"expect":expect,"expect_selected":expect_selected,"wait_ms":wait_ms,"label":"Selecting live element"})
+    if device["info"].get("android_learning_v9"):
+        result["learning_recorded"]=await asyncio.to_thread(_learn_outcomes,device["id"],frame["package_id"],[result])
+    return result
 
 @mcp.tool()
 async def android_live_stop(agent:str,task_id:str,stream_id:str)->dict:
@@ -538,7 +544,13 @@ async def android_live_suggest(agent:str,stream_id:str,query:str,limit:int=5)->d
     device,error=live_device(agent)
     if error is not None:return error
     frame=await asyncio.to_thread(live_read,device["id"],stream_id)
-    return ui_atlas.suggest(frame,query,limit)
+    return ui_atlas.suggest(frame,query,limit,await asyncio.to_thread(_score_history,device["id"],frame.get("package_id","")))
+
+def _learn_outcomes(agent,package,rows):
+    with _remote.db() as c:
+        return sum(ui_atlas.record(c,agent,package,r.get("learning")) for r in rows if isinstance(r,dict))
+def _score_history(agent,package):
+    with _remote.db() as c:return ui_atlas.scores(c,agent,package)
 
 def _atlas_read(agent,package,limit):
     with _remote.db() as c:return ui_atlas.read(c,agent,package,limit)
@@ -648,7 +660,10 @@ async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],in
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.7 for scrolling"}
     if not device["info"].get("android_workflow_v2") and (len(steps)>5 or any(s.wait_ms!=1800 for s in steps)):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.6 for extended workflows"}
-    return await android_action(agent,"android_batch",{"package_id":package_id,"steps":normalized,"inspect_after":inspect_after,"strict_chain":strict_chain,"label":"Running Reflex V4" if strict_chain else "Running Android steps"})
+    result=await android_action(agent,"android_batch",{"package_id":package_id,"steps":normalized,"inspect_after":inspect_after,"strict_chain":strict_chain,"label":"Running Reflex V4" if strict_chain else "Running Android steps"})
+    if device["info"].get("android_learning_v9"):
+        result["learning_recorded"]=await asyncio.to_thread(_learn_outcomes,device["id"],package_id,result.get("results",[]))
+    return result
 
 @mcp.tool()
 async def android_reflex_chain(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=True,auto_task:bool=True,compact:bool=True)->dict:

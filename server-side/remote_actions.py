@@ -222,7 +222,10 @@ def live_elements(rows):
         if "editable" in states: name="Editable field"
         out[key]={"id":key,"name":name,"role":role,"states":states,
                   "bounds":{k:bounds[k] for k in ("x","y","width","height")},
-                  "selectable":bool(e.get("selectable") is True and "editable" not in states and "clickable" in states and name)}
+                  "selectable":bool(e.get("selectable") is True and "editable" not in states and "clickable" in states and name and "disabled" not in states)}
+        score_key=e.get("score_key","")
+        if isinstance(score_key,str) and re.fullmatch(r"[a-f0-9]{32}",score_key) and out[key]["selectable"] and name.strip().casefold() in ui_atlas.LABELS:
+            out[key]["score_key"]=score_key
     return out
 
 def live_apply(previous,update,package):

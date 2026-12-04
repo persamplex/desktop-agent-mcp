@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets;
 // coordinates, URLs, account names, screenshot or persistent device history.
 final class UiAtlas {
     private static final Set<String> LABELS=new HashSet<>(Arrays.asList(
-        "back","close","cancel","search","search for country or city","settings","menu","more options",
+        "new","past","comments","ask","show","jobs","submit","back","close","cancel","search","search for country or city","settings","menu","more options",
         "customize and control google chrome","new tab","open the home page","clear","delete","equals","plus",
         "minus","multiply","divide","percent","calculator","converter","finance","world clock","alarm","stopwatch",
         "timer","add clock","reset","start","pause","resume","stop","next","previous","home","refresh","reload",
@@ -35,9 +35,32 @@ final class UiAtlas {
         try {
             byte[] data=MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
             StringBuilder out=new StringBuilder();
-            for(int i=0;i<16;i++) out.append(String.format(Locale.ROOT,"%02x",data[i]&255));
+            final char[] hex="0123456789abcdef".toCharArray();
+            for(int i=0;i<16;i++){int b=data[i]&255;out.append(hex[b>>>4]).append(hex[b&15]);}
             return out.toString();
         } catch(Exception e) {throw new IllegalStateException(e);}
+    }
+    static String scoreKey(String pkg,String role,String resource,String label) {
+        String safe=safeLabel(label);
+        // Only generic control labels are eligible for cross-task scores.
+        // Never learn identities derived from arbitrary visible text.
+        if(safe.isEmpty())return "";
+        String r=resource.startsWith(pkg+":id/")?resource:"";
+        return digest(pkg+"|"+role+"|"+r+"|"+safe);
+    }
+    private final LinkedHashMap<String,JSONObject> scores=new LinkedHashMap<>(16,.75f,true);
+    void feedback(String key,String outcome) {
+        if(key.isEmpty())return;
+        long now=SystemClock.elapsedRealtime();
+        Iterator<Map.Entry<String,JSONObject>> it=scores.entrySet().iterator();
+        while(it.hasNext())if(now-it.next().getValue().optLong("last_ms")>86400000L)it.remove();
+        JSONObject row=scores.get(key);
+        if(row==null)row=new JSONObject();
+        try {
+            row.put(outcome,Math.min(100000,row.optInt(outcome)+1));row.put("last_ms",now);
+            scores.put(key,row);
+        }catch(JSONException ignored){}
+        while(scores.size()>256)scores.remove(scores.keySet().iterator().next());
     }
     private final LinkedHashMap<String,JSONObject> memory=new LinkedHashMap<>(16,.75f,true);
     private final JSONObject counts=new JSONObject();
@@ -48,7 +71,7 @@ final class UiAtlas {
         previous="";pendingFrom="";pendingLabel="";pendingPath=null;pendingAt=0;
         for (Iterator<String> it=counts.keys();it.hasNext();) {it.next();it.remove();}
     }
-    void clear(){memory.clear();resetSession();}
+    void clear(){memory.clear();scores.clear();resetSession();}
     void event(int kind) {
         String key;
         switch(kind){
@@ -69,7 +92,7 @@ final class UiAtlas {
         long now=SystemClock.elapsedRealtime();
         Iterator<Map.Entry<String,JSONObject>> it=memory.entrySet().iterator();
         while(it.hasNext())if(now-it.next().getValue().optLong("last_ms")>86400000L)it.remove();
-        String id=digest(pkg+"|"+nodes.toString());
+        String id=digest(pkg+"|"+truncated+"|"+nodes.toString());
         String key=pkg+"|"+id;
         JSONObject existing=memory.get(key);
         int seen=existing==null?1:Math.min(100000,existing.optInt("seen")+1);
@@ -87,7 +110,7 @@ final class UiAtlas {
         for(Iterator<String> keys=counts.keys();keys.hasNext();) {
             String k=keys.next();try{eventCopy.put(k,counts.optInt(k));}catch(JSONException ignored){}
         }
-        return HubService.object("state",state,"transition",transition==null?JSONObject.NULL:transition,
+        return HubService.object("state",state,"transition",transition==null?JSONObject.NULL:transition,"local_score_count",scores.size(),
             "event_counts",eventCopy,"local_states",memory.size());
     }
 }

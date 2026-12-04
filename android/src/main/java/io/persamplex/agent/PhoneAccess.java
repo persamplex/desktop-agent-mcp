@@ -35,6 +35,7 @@ public final class PhoneAccess extends AccessibilityService {
     private void beginReflexStep(int index,String op,long started) {
         activeReflexStep=index; activeReflexOp=op; activeReflexStart=started;
         activeReflexAttempts=0; activeReflexRecoveries=0; activeReflexDispatched=false;
+        activeLearnKey="";activeLearnBefore="unknown";
     }
     private JSONObject reflexTiming(long search,long attempts,long verify) {
         return response("search_and_action_ms",search,"attempts",attempts,
@@ -84,6 +85,9 @@ public final class PhoneAccess extends AccessibilityService {
     private HubService liveSession;
     private long liveUntil,liveLastCapture,liveSequence,liveScheduledAt;
     private boolean liveBusy,liveLearn;
+    private String activeLearnKey="",activeLearnBefore="unknown";
+    private int liveDeepPass;
+    private final Map<String,String> liveScoreKeys=new HashMap<>();
     private final UiAtlas atlas=new UiAtlas();
     private final Map<String,Target> liveTargets=new HashMap<>();
     private final Runnable liveCapture=() -> {liveScheduledAt=0;captureLive();};
@@ -101,7 +105,7 @@ public final class PhoneAccess extends AccessibilityService {
             liveId=id;livePackage=pkg;liveSession=session;liveUntil=SystemClock.elapsedRealtime()+remaining;
             liveLearn=config.optBoolean("learn",false);
             if (changed) {
-                liveFrame=null;liveTargets.clear();liveSequence=0;liveLastCapture=0;atlas.resetSession();
+                liveFrame=null;liveTargets.clear();liveSequence=0;liveLastCapture=0;liveDeepPass=0;liveScoreKeys.clear();atlas.resetSession();
                 main.removeCallbacks(liveCapture);liveScheduledAt=0;scheduleLive(0);
             } else if (!main.hasCallbacks(liveCapture)) scheduleLive(0);
         });
@@ -111,7 +115,7 @@ public final class PhoneAccess extends AccessibilityService {
     }
     private void stopLive() {
         main.removeCallbacks(liveCapture);liveScheduledAt=0;
-        liveId="";livePackage="";liveSession=null;liveUntil=0;liveFrame=null;liveTargets.clear();liveLearn=false;atlas.resetSession();
+        liveId="";livePackage="";liveSession=null;liveUntil=0;liveFrame=null;liveTargets.clear();liveScoreKeys.clear();liveDeepPass=0;liveLearn=false;atlas.resetSession();
     }
     private boolean liveAllowed() {
         return !liveId.isEmpty() && liveSession!=null && current==this &&
@@ -128,7 +132,7 @@ public final class PhoneAccess extends AccessibilityService {
     }
     private void liveState(String state) {
         JSONObject old=liveFrame;
-        liveTargets.clear();
+        liveTargets.clear();liveScoreKeys.clear();liveDeepPass=0;
         long revision=old!=null && state.equals(old.optString("state")) && liveId.equals(old.optString("stream_id"))
             ?old.optLong("revision"):++liveSequence;
         liveFrame=response("stream_id",liveId,"revision",revision,"state",state,
@@ -138,7 +142,9 @@ public final class PhoneAccess extends AccessibilityService {
     private static final class LiveNode {
         final AccessibilityNodeInfo node;
         final List<Integer> path;
-        LiveNode(AccessibilityNodeInfo node,List<Integer> path) {this.node=node;this.path=path;}
+        final boolean web;
+        LiveNode(AccessibilityNodeInfo node,List<Integer> path) {this(node,path,false);}
+        LiveNode(AccessibilityNodeInfo node,List<Integer> path,boolean web) {this.node=node;this.path=path;this.web=web;}
     }
     private String streamLabel(AccessibilityNodeInfo n) {
         if (n.isEditable()) return "Editable field";
@@ -176,52 +182,83 @@ public final class PhoneAccess extends AccessibilityService {
             Rect frame=new Rect();root.getBoundsInScreen(frame);
             JSONArray elements=new JSONArray(),structure=new JSONArray();
             Map<String,Target> targets=new HashMap<>();
+            Map<String,String> scoreKeys=new HashMap<>();
             queue.add(new LiveNode(AccessibilityNodeInfo.obtain(root),new ArrayList<>()));
             int scanned=0;
             boolean truncated=false;
-            long deadline=started+180;
-            while (!queue.isEmpty() && scanned<320 && elements.length()<64 && SystemClock.elapsedRealtime()<deadline) {
+            boolean chrome=livePackage.equals("com.android.chrome");
+            boolean deep=chrome && liveDeepPass>0;
+            // Keep the first view cheap; subsequent partial Chrome scans
+            // prioritize the actual web subtree instead of all siblings.
+            long deadline=started+(deep?Math.min(700,360+liveDeepPass*110):180);
+            int nodeLimit=deep?1000:320;
+            while (!queue.isEmpty() && scanned<nodeLimit && elements.length()<64 && SystemClock.elapsedRealtime()<deadline) {
                 LiveNode entry=queue.removeFirst();AccessibilityNodeInfo n=entry.node;scanned++;
                 try {
                     if (sensitive(n) || n.getWindowId()!=root.getWindowId()) continue;
                     Rect bounds=new Rect();n.getBoundsInScreen(bounds);
                     boolean visible=n.isVisibleToUser() && !bounds.isEmpty() && Rect.intersects(frame,bounds);
+                    boolean control=visible && (clickable(n) || n.isEditable() || n.isScrollable() || n.isSelected() || n.isCheckable());
+                    String name=control?streamLabel(n):"";
                     if (liveLearn && visible && structure.length()<96) {
                         structure.put(UiAtlas.node(entry.path,cap(n.getClassName(),100),
-                            cap(n.getViewIdResourceName(),140),livePackage,n.isEditable()?"":streamLabel(n),states(n)));
+                            cap(n.getViewIdResourceName(),140),livePackage,n.isEditable()?"":name,states(n)));
                     }
-                    if (visible && (clickable(n) || n.isEditable() || n.isScrollable() || n.isSelected() || n.isCheckable())) {
-                        String name=streamLabel(n);
+                    if (control) {
                         String role=cap(n.getClassName(),100);
                         String resource=cap(n.getViewIdResourceName(),140);
                         String key=UUID.nameUUIDFromBytes((windowId+"|"+entry.path+"|"+role+"|"+resource+"|"+name)
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString().replace("-","");
                         String identity=stableIdentity(n);
                         boolean selectable=n.isEnabled() && clickable(n) && !n.isEditable() && !name.isEmpty() && !identity.isEmpty();
+                        String scoreKey=liveLearn&&selectable?UiAtlas.scoreKey(livePackage,role,resource,name):"";
                         elements.put(response("id",key,"name",name,"role",role,"states",states(n),
                             "bounds",response("x",bounds.left,"y",bounds.top,"width",bounds.width(),"height",bounds.height()),
-                            "selectable",selectable));
-                        if (selectable) targets.put(key,new Target(windowId,signature(n),identity,entry.path));
+                            "selectable",selectable,"score_key",scoreKey));
+                        if (selectable) {
+                            targets.put(key,new Target(windowId,signature(n),identity,entry.path));
+                            if(!scoreKey.isEmpty())scoreKeys.put(key,scoreKey);
+                        }
                     }
                     if (n.isEditable() || entry.path.size()>=36 || (!visible && entry.path.size()>2 &&
                         (bounds.isEmpty() || !Rect.intersects(frame,bounds)))) continue;
                     int count=n.getChildCount();
-                    for (int i=0;i<count;i++) {
-                        if (queue.size()>=320 || SystemClock.elapsedRealtime()>=deadline) {truncated=true;break;}
-                        AccessibilityNodeInfo child=n.getChild(i);
-                        if (child==null) continue;
-                        List<Integer> path=new ArrayList<>(entry.path);path.add(i);
-                        queue.addLast(new LiveNode(child,path));
+                    boolean inWeb=deep && (entry.web || "android.webkit.WebView".equals(String.valueOf(n.getClassName())));
+                    if (inWeb) {
+                        // Push a continuation in reverse order so first visible
+                        // descendants are processed depth-first.
+                        int capCount=Math.min(count,128);
+                        if(capCount<count)truncated=true;
+                        ArrayList<LiveNode> children=new ArrayList<>();
+                        for(int i=0;i<capCount;i++) {
+                            if(queue.size()+children.size()>=nodeLimit || SystemClock.elapsedRealtime()>=deadline){truncated=true;break;}
+                            AccessibilityNodeInfo child=n.getChild(i);
+                            if(child==null)continue;
+                            List<Integer> path=new ArrayList<>(entry.path);path.add(i);
+                            children.add(new LiveNode(child,path,true));
+                        }
+                        for(int i=children.size()-1;i>=0;i--)queue.addFirst(children.get(i));
+                    } else {
+                        for (int i=0;i<count;i++) {
+                            if (queue.size()>=nodeLimit || SystemClock.elapsedRealtime()>=deadline) {truncated=true;break;}
+                            AccessibilityNodeInfo child=n.getChild(i);
+                            if (child==null) continue;
+                            List<Integer> path=new ArrayList<>(entry.path);path.add(i);
+                            LiveNode next=new LiveNode(child,path,false);
+                            if(deep && "android.webkit.WebView".equals(String.valueOf(child.getClassName())))queue.addFirst(next);
+                            else queue.addLast(next);
+                        }
                     }
                 } finally {n.recycle();}
             }
             truncated|=!queue.isEmpty();
+            if(chrome)liveDeepPass=truncated?Math.min(3,liveDeepPass+1):0;
             if (!liveAllowed() || !sameForeground(root)) {liveState("changing");return;}
             JSONObject old=liveFrame;
             boolean unchanged=old!=null && "ready".equals(old.optString("state")) &&
                 windowId.equals(old.optString("window_id")) && truncated==old.optBoolean("scan_truncated") &&
                 elements.toString().equals(String.valueOf(old.optJSONArray("elements")));
-            liveTargets.clear();liveTargets.putAll(targets);
+            liveTargets.clear();liveTargets.putAll(targets);liveScoreKeys.clear();liveScoreKeys.putAll(scoreKeys);
             long revision=unchanged?old.optLong("revision"):++liveSequence;
             JSONObject learned=liveLearn?atlas.observe(livePackage,structure,truncated || structure.length()>=96):null;
             liveFrame=response("stream_id",liveId,"revision",revision,"state","ready",
@@ -260,12 +297,63 @@ public final class PhoneAccess extends AccessibilityService {
                 !sameForeground(root) || !liveAllowed() || result.isDone() || SystemClock.elapsedRealtime()>=expires-300) {
                 result.complete(failure("LIVE_TARGET_CHANGED","Live target changed; no click was dispatched"));return;
             }
+            String key=liveScoreKeys.getOrDefault(args.optString("element_id"),"");
+            String expect=args.optString("expect");
+            boolean selected=args.optBoolean("expect_selected",false);
+            String before=expect.isEmpty()?"unknown":learnProbe(root,expect,selected,Math.min(expires-1200,SystemClock.elapsedRealtime()+220));
+            if(!liveAllowed() || !sameForeground(root) || result.isDone() || SystemClock.elapsedRealtime()>=expires-300) {
+                result.complete(failure("LIVE_STALE","Foreground or permission changed before click"));return;
+            }
             boolean accepted=node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             if (accepted && liveLearn) atlas.action(UiAtlas.safeLabel(streamLabel(node)),target.path);
             invalidateRefs();liveState("changing");
-            result.complete(accepted?response("ok",true,"method","live_accessibility","action_accepted",true,"recovered_ref",recovered)
-                :failure("LIVE_CLICK_REJECTED","Native click was rejected; not retried"));
+            JSONObject out=accepted?response("ok",true,"method","live_accessibility","action_accepted",true,"recovered_ref",recovered)
+                :failure("LIVE_CLICK_REJECTED","Native click was rejected; not retried");
+            if(!accepted) {
+                attachLearn(out,key,"rejected");result.complete(out);return;
+            }
+            if(expect.isEmpty()) {
+                attachLearn(out,key,"accepted");result.complete(out);return;
+            }
+            long until=Math.min(expires-350,SystemClock.elapsedRealtime()+args.optInt("wait_ms",1800));
+            awaitUi(livePackage,result,() -> verifyLiveClick(session,out,key,expect,selected,before,until,result),40,110);
         } finally {if (node!=null) node.recycle();}
+    }
+    private String learnProbe(AccessibilityNodeInfo root,String expect,boolean selected,long deadline) {
+        if(expect.isEmpty() || SystemClock.elapsedRealtime()>=deadline)return "unknown";
+        ExactSearch probe=exactNodes(root,expect,selected?"selected":"wait",deadline);
+        try {
+            if(!probe.nodes.isEmpty())return "present";
+            return probe.incomplete?"unknown":"absent";
+        } finally {recycleNodes(probe.nodes);}
+    }
+    private void attachLearn(JSONObject out,String key,String outcome) {
+        if(!liveLearn || key.isEmpty())return;
+        atlas.feedback(key,outcome);
+        try {out.put("learning",response("key",key,"outcome",outcome));}catch(JSONException ignored){}
+    }
+    private void verifyLiveClick(HubService session,JSONObject out,String key,String expect,boolean selected,
+                                 String before,long until,CompletableFuture<JSONObject> result) {
+        if(result.isDone())return;
+        String observed="unknown";
+        AccessibilityNodeInfo root=observationRoot();
+        try {
+            if(root!=null && liveAllowed() && session.authorized() && livePackage.equals(foreground(root)) &&
+                !protectedWindow(root) && !hasSensitiveFocus(root))
+                observed=learnProbe(root,expect,selected,Math.min(until,SystemClock.elapsedRealtime()+350));
+        } catch(RuntimeException ignored){} finally {if(root!=null)root.recycle();}
+        if(!"present".equals(observed) && liveAllowed() && SystemClock.elapsedRealtime()<until-50) {
+            awaitUi(livePackage,result,() -> verifyLiveClick(session,out,key,expect,selected,before,until,result),40,100);return;
+        }
+        String outcome="present".equals(observed)?("absent".equals(before)?"verified":"postcondition_seen"):
+            ("absent".equals(observed)&&"absent".equals(before)?"not_verified":"unknown");
+        attachLearn(out,key,outcome);
+        try {
+            out.put("verified","present".equals(observed));out.put("expect_before",before);
+            out.put("expect_after",observed);out.put("verification_outcome",outcome);
+            if(!"present".equals(observed)) {out.put("ok",false);out.put("error_code","LIVE_POSTCONDITION_UNVERIFIED");out.put("error","Click accepted; requested state not verified, not retried");}
+        }catch(JSONException ignored){}
+        result.complete(out);
     }
     private String lastUiPackage="";
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
@@ -1101,6 +1189,7 @@ public final class PhoneAccess extends AccessibilityService {
         Rect b=new Rect(); node.getBoundsInScreen(b);
         return !b.isEmpty() && (exactLabel(node,term) || (op.equals("click") && normalized(semanticName(node)).equals(term))) &&
             (!op.equals("click") || clickable(node)) &&
+            (!op.equals("selected") || node.isSelected() || node.isChecked()) &&
             (!op.equals("type") || node.isEditable());
     }
     private boolean distinctExact(List<AccessibilityNodeInfo> found,AccessibilityNodeInfo node) {
@@ -1113,7 +1202,7 @@ public final class PhoneAccess extends AccessibilityService {
         String source="native";
     }
     private boolean enoughExact(ExactSearch search,String op) {
-        return search.nodes.size()>=(op.equals("wait")?1:2);
+        return search.nodes.size()>=(op.equals("wait")||op.equals("selected")?1:2);
     }
     private ExactSearch exactNodes(AccessibilityNodeInfo root,String wanted,String op,long deadline) {
         String term=normalized(wanted);
@@ -1372,6 +1461,14 @@ public final class PhoneAccess extends AccessibilityService {
                         finishBatch(session,pkg,results,false,result,false,"Foreground or permission changed before dispatch"); return;
                     }
                     if (fresh && !result.isDone() && SystemClock.elapsedRealtime()<Math.min(until,expires-1100)) {
+                        if(liveLearn && liveAllowed() && pkg.equals(livePackage) && op.equals("click")) {
+                            activeLearnKey=UiAtlas.scoreKey(pkg,cap(node.getClassName(),100),cap(node.getViewIdResourceName(),140),wanted);
+                            activeLearnBefore=activeLearnKey.isEmpty()||expect.isEmpty()?"unknown":
+                                learnProbe(root,expect,false,Math.min(until,SystemClock.elapsedRealtime()+120));
+                            if(!sameForeground(root) || !session.authorized() || result.isDone() || SystemClock.elapsedRealtime()>=Math.min(until,expires-1100)) {
+                                finishBatch(session,pkg,results,false,result,false,"Permission or deadline changed before dispatch");return;
+                            }
+                        }
                         dispatchedInput=true; activeReflexDispatched=true;
                         boolean nativeSupported=(node.getActions() & AccessibilityNodeInfo.ACTION_CLICK)!=0;
                         if (strictReflex && op.equals("click") && !nativeSupported) {
@@ -1411,6 +1508,7 @@ public final class PhoneAccess extends AccessibilityService {
             long verifyUntil=Math.min(expires-1200,dispatched+step.optInt("wait_ms",1800));
             awaitUi(pkg,result,() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,verifyUntil,dispatched),strictReflex?15:35,strictReflex?90:120);
         } else {
+            if(op.equals("click"))attachLearn(row,activeLearnKey,"accepted");
             results.put(row);
             if (op.equals("wait")) main.post(() -> runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires));
             else awaitUi(pkg,result,() -> runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires),45,120);
@@ -1440,11 +1538,13 @@ public final class PhoneAccess extends AccessibilityService {
         try { row.optJSONObject("timing").put("verify_ms",SystemClock.elapsedRealtime()-dispatched); } catch (JSONException ignored) {}
         if (verified) {
             try { row.put("verified",true); } catch (JSONException ignored) {}
+            if("click".equals(row.optString("op")))attachLearn(row,activeLearnKey,"absent".equals(activeLearnBefore)?"verified":"postcondition_seen");
             results.put(row);
             runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires);
         } else if (SystemClock.elapsedRealtime()<until) {
             awaitUi(pkg,result,() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,until,dispatched),strictReflex?15:35,strictReflex?90:150);
         } else {
+            if("click".equals(row.optString("op")))attachLearn(row,activeLearnKey,"not_verified");
             results.put(row); finishBatch(session,pkg,results,inspect,result,false,"Action accepted but expected label did not appear; not retried");
         }
     }
