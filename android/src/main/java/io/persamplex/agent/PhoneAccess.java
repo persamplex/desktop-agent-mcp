@@ -804,6 +804,7 @@ public final class PhoneAccess extends AccessibilityService {
     }
     private void finishBatch(HubService session,String pkg,JSONArray results,boolean inspect,
                              CompletableFuture<JSONObject> result,boolean ok,String reason) {
+        if (result.isDone()) return;
         int completed=results.length();
         if (strictReflex && !ok && activeReflexStep>0) completed=Math.min(completed,activeReflexStep-1);
         JSONObject out=response("ok",ok,"completed_steps",completed,"results",results);
@@ -829,13 +830,13 @@ public final class PhoneAccess extends AccessibilityService {
     private void runBatchStep(HubService session,String pkg,JSONArray steps,int i,JSONArray results,
                               boolean inspect,CompletableFuture<JSONObject> result,long expires) {
         if (result.isDone()) return;
-        if (!session.authorized() || current!=this || SystemClock.elapsedRealtime()>=expires-1100) {
-            finishBatch(session,pkg,results,false,result,false,"Permission changed or batch deadline reached"); return;
-        }
         if (i>=steps.length()) { finishBatch(session,pkg,results,inspect,result,true,""); return; }
         long stepStarted=SystemClock.elapsedRealtime();
         JSONObject step=steps.optJSONObject(i);
         beginReflexStep(i+1,step.optString("op"),stepStarted);
+        if (!session.authorized() || current!=this || SystemClock.elapsedRealtime()>=expires-1100) {
+            finishBatch(session,pkg,results,false,result,false,"Permission changed or batch deadline reached"); return;
+        }
         long until=Math.min(expires-1200,stepStarted+step.optInt("wait_ms",1800));
         if (step.optString("op").equals("scroll") || step.optString("op").equals("seek")) {
             runScrollStep(session,pkg,steps,i,results,inspect,result,expires,until,stepStarted,0,false);
