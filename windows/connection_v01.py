@@ -75,7 +75,7 @@ class Window(QWidget):
                     while not self.stop_event.is_set():
                         self._wake_event.clear()
                         sent=time.monotonic()
-                        message={'type':'heartbeat','sent':sent,'info':{'os':platform.system(),'release':platform.release(),'monitors':screens,'preview_supported':self.preview_enabled,'remote_supported':True,'remote_enabled':self.remote_enabled,'native_supported':__import__('native_actions').available(),'file_supported':True,'file_enabled':bool(self.file_enabled and self.remote_enabled),'terminal_supported':True,'terminal_enabled':bool(self.terminal_enabled and self.remote_enabled),'client_version':'0.22','task_state_supported':True}}
+                        message={'type':'heartbeat','sent':sent,'info':{'os':platform.system(),'release':platform.release(),'monitors':screens,'preview_supported':self.preview_enabled,'remote_supported':True,'remote_enabled':self.remote_enabled,'native_supported':__import__('native_actions').available(),'file_supported':True,'file_enabled':bool(self.file_enabled and self.remote_enabled),'terminal_supported':True,'terminal_enabled':bool(self.terminal_enabled and self.remote_enabled),'client_version':'0.23','task_state_supported':True}}
                         try: message['preview_ack']=self.preview_acks.get_nowait()
                         except queue.Empty: pass
                         try: message['action_result']=self.action_results.get_nowait()
