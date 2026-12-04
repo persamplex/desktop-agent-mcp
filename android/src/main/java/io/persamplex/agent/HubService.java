@@ -32,7 +32,9 @@ public final class HubService extends Service {
     private int anchorX, anchorY; // Top-left of the idle island, independent of the expanded window.
     private int tint = 0xffa0aabf;
     private int eyeTint = tint;
-    private final Runnable idle = () -> render("", "");
+    private String taskLabel = "";
+    private final Runnable idle = this::renderIdle;
+    private final Runnable taskExpired = () -> updateTask(null,0);
 
     static JSONObject object(Object... fields) {
         JSONObject out = new JSONObject();
@@ -94,11 +96,12 @@ public final class HubService extends Service {
     boolean authorized() { return controlBlocker().isEmpty(); }
     private void transition(String label,int color) {
         status = label;
+        ui.post(() -> updateTask(null,0));
         updateIsland(label,false,color,color);
     }
     private void connected(long ping) {
         status = "Connected  |  "+ping+" ms";
-        int latencyColor = ping>300 ? 0xfffa697b : ping>100 ? 0xffffd166 : 0xff57e5b3;
+        int latencyColor = ping>300 ? 0xfffa697b : ping>100 ? Island.LATENCY_WARNING : 0xff57e5b3;
         updateIsland("Connected",true,0xff57e5b3,latencyColor);
     }
     private void updateIsland(String label,boolean online,int color,int eyes) {
@@ -114,6 +117,18 @@ public final class HubService extends Service {
                 island.invalidate();
             }
         });
+    }
+    private void updateTask(JSONObject state,long roundTrip) {
+        long remaining = state == null ? 0 : Math.max(0,state.optLong("remaining_ms")-roundTrip);
+        String label = remaining == 0 ? "" : state.optString("label","Thinking…");
+        boolean changed = !taskLabel.equals(label);
+        taskLabel = label;
+        ui.removeCallbacks(taskExpired);
+        if (remaining > 0) ui.postDelayed(taskExpired,remaining);
+        if (changed && !ui.hasCallbacks(idle)) renderIdle();
+    }
+    private void renderIdle() {
+        render(taskLabel,taskLabel.isEmpty() ? "" : "thinking");
     }
     private void showActivity(String label,String kind,int time) {
         render(label,kind);
@@ -171,7 +186,7 @@ public final class HubService extends Service {
                 return true;
             }
         });
-        try { wm.addView(island,position); } catch (RuntimeException error) { island = null; }
+        try { wm.addView(island,position); renderIdle(); } catch (RuntimeException error) { island = null; }
     }
     private android.graphics.Rect available() {
         WindowMetrics metrics = wm.getCurrentWindowMetrics();
@@ -267,8 +282,8 @@ public final class HubService extends Service {
                         "monitors",new JSONArray().put(object("name","Android display","width",display.width(),"height",display.height())),
                         "preview_supported",true,"remote_supported",true,"remote_enabled",blocker.isEmpty(),"control_blocker",blocker,
                         "native_supported",PhoneAccess.current!=null,"file_supported",false,"file_enabled",false,
-                        "terminal_supported",false,"terminal_enabled",false,"client_version","android-0.3.1",
-                        "android_app_tools",true,"android_find_elements",true,"overlay_visible",island!=null,
+                        "terminal_supported",false,"terminal_enabled",false,"client_version","android-0.4",
+                        "android_app_tools",true,"android_find_elements",true,"android_observe",true,"task_state_supported",true,"overlay_visible",island!=null,
                         "battery_exempt",getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
                     JSONObject beat=object("type","heartbeat","sent",sent,"info",info);
                     if (preview!=null) beat.put("preview_ack",preview);
@@ -278,6 +293,8 @@ public final class HubService extends Service {
                     if (!"ack".equals(ack.getString("type")) || ack.getLong("sent")!=sent) throw new SecurityException();
                     long ping=SystemClock.elapsedRealtime()-sent;
                     connected(ping);
+                    JSONObject taskState = ack.optJSONObject("task_session");
+                    ui.post(() -> updateTask(taskState,ping));
                     preview=ack.optString("preview_job","");
                     if (!preview.matches("[a-f0-9]{24}")) preview=null;
                     JSONObject notice=ack.optJSONObject("activity");

@@ -54,3 +54,10 @@ mcpjungle --registry http://127.0.0.1:8080 register \
 mcpjungle --registry http://127.0.0.1:8080 invoke desktop-supervisor__android_status \
   --input '{"agent":"mobile"}'
 ```
+
+
+## Required task sessions
+
+For Android and Windows, call agent_task_start before running control commands. Save the returned task_id and call agent_task_end when done, including on failure or cancellation. Accepted commands renew the 120-second lease. Device status and animation previews are available outside a task.
+
+Prefer android_observe on Android 0.4 or newer. It attempts standard accessibility observation, retries with a wider scan that can match resource IDs, and then returns an MCP image if no usable elements are found. Pass screenshot_fallback=false for accessibility-only results. A protected or changed foreground window prevents automatic capture. Inspect any returned image before choosing a tap coordinate.

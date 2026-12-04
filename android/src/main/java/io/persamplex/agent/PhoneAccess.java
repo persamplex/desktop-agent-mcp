@@ -149,6 +149,166 @@ public final class PhoneAccess extends AccessibilityService {
         }
     }
 
+    private AccessibilityNodeInfo observationRoot() {
+        AccessibilityNodeInfo root=getRootInActiveWindow();
+        if (root!=null) return root;
+        List<AccessibilityWindowInfo> windows=getWindows();
+        if (windows==null) return null;
+        try {
+            for (AccessibilityWindowInfo candidate:windows) {
+                if (candidate.getType()!=AccessibilityWindowInfo.TYPE_APPLICATION
+                    || !candidate.isActive() || !candidate.isFocused()) continue;
+                root=candidate.getRoot();
+                if (root!=null) return root;
+            }
+            return null;
+        } finally {
+            for (AccessibilityWindowInfo candidate:windows) candidate.recycle();
+        }
+    }
+
+    private void observe(HubService session,JSONObject args,CompletableFuture<JSONObject> result,long expires) {
+        String query=args.optString("query").trim().toLowerCase(Locale.ROOT);
+        int limit=args.optInt("limit",12);
+        if (query.length()>100 || limit<1 || limit>30) {
+            result.complete(failure("INVALID_ARGUMENT","Use up to 100 query characters and a limit of 1–30."));
+            return;
+        }
+        AccessibilityNodeInfo root=observationRoot();
+        if (root==null) {
+            main.postDelayed(() -> retryObservation(session,args,query,limit,args.optString("window_id"),result,expires),150);
+            return;
+        }
+        String expected;
+        try {
+            if (protectedWindow(root)) {
+                result.complete(failure("PROTECTED_WINDOW","The Android foreground window is protected."));
+                return;
+            }
+            expected=window(root);
+            if (!args.optString("window_id").isEmpty() && !expected.equals(args.optString("window_id"))) {
+                result.complete(failure("FOREGROUND_CHANGED","Foreground app changed. Inspect the screen again."));
+                return;
+            }
+            JSONObject data=snapshot(session,root).optJSONObject("data");
+            JSONObject first=data.optJSONObject("tree");
+            if (query.isEmpty() && hasObservableChild(first)) {
+                result.complete(response("ok",true,"source","accessibility","data",data));
+                return;
+            }
+            if (!query.isEmpty()) {
+                JSONArray matches=new JSONArray();
+                collectMatches(first,query,limit,matches);
+                if (matches.length()>0) {
+                    result.complete(response("ok",true,"source","accessibility","window_id",expected,
+                        "foreground",foreground(root),"elements",matches));
+                    return;
+                }
+            }
+        } finally { root.recycle(); }
+        main.postDelayed(() -> retryObservation(session,args,query,limit,expected,result,expires),150);
+    }
+
+    private boolean hasObservableChild(JSONObject tree) {
+        JSONArray children=tree.optJSONArray("children");
+        if (children==null) return false;
+        for (int i=0;i<children.length();i++) {
+            JSONObject child=children.optJSONObject(i);
+            if (!child.optString("role").equals("protected") && child.optJSONObject("bounds")!=null &&
+                (child.has("ref_id") || !child.optString("name").isEmpty() || hasObservableChild(child))) return true;
+        }
+        return false;
+    }
+
+    private void retryObservation(HubService session,JSONObject args,String query,int limit,String expected,
+                                  CompletableFuture<JSONObject> result,long expires) {
+        if (result.isDone()) return;
+        if (!session.authorized() || SystemClock.elapsedRealtime()>=expires) {
+            result.complete(failure("CONTROL_UNAVAILABLE","Permission changed or the observation deadline expired."));
+            return;
+        }
+        try {
+            AccessibilityNodeInfo root=observationRoot();
+            if (root==null) {
+                result.complete(failure("NO_FOREGROUND","Android did not identify a safe foreground window for capture."));
+                return;
+            }
+            try {
+                String actual=window(root);
+                if (protectedWindow(root)) {
+                    result.complete(failure("PROTECTED_WINDOW","The Android foreground window is protected."));
+                    return;
+                }
+                if (!expected.isEmpty() && !expected.equals(actual)) {
+                    result.complete(failure("FOREGROUND_CHANGED","Foreground app changed before observation could finish."));
+                    return;
+                }
+                refs.clear();
+                snapshotSession=session;
+                JSONArray matches=new JSONArray();
+                long searchUntil=Math.min(expires-1200,SystemClock.elapsedRealtime()+650);
+                deepScan(root,actual,query,limit,matches,new ArrayList<>(),new int[]{0},searchUntil);
+                if (matches.length()>0) {
+                    result.complete(response("ok",true,"source","deep_accessibility","window_id",actual,
+                        "foreground",foreground(root),"elements",matches));
+                    return;
+                }
+                if (!args.optBoolean("screenshot_fallback",true)) {
+                    result.complete(response("ok",true,"source","deep_accessibility","window_id",actual,
+                        "foreground",foreground(root),"elements",matches));
+                    return;
+                }
+                if (hasSensitiveFocus(root) || SystemClock.elapsedRealtime()>=expires-500) {
+                    result.complete(failure("CAPTURE_UNAVAILABLE","Protected input is focused or capture time is exhausted."));
+                    return;
+                }
+                capture(session,actual,result,true);
+            } finally { root.recycle(); }
+        } catch (RuntimeException failure) {
+            result.complete(error("Android could not complete the second observation pass"));
+        }
+    }
+
+    // Search from the end of the freshly acquired tree and also match resource IDs.
+    // The usual tree walk starts at the beginning and may hit its node budget first.
+    private void deepScan(AccessibilityNodeInfo node,String windowId,String query,int limit,JSONArray out,
+                          List<Integer> path,int[] visited,long deadline) {
+        if (visited[0]++>=850 || out.length()>=limit || SystemClock.elapsedRealtime()>=deadline || sensitive(node)) return;
+        String name=cap(node.getText(),240);
+        if (name.isEmpty()) name=cap(node.getContentDescription(),240);
+        String resourceId=cap(node.getViewIdResourceName(),160);
+        String searchable=(name+" "+resourceId).toLowerCase(Locale.ROOT);
+        boolean actionable=node.isEnabled() && (node.isClickable() || node.isEditable());
+        Rect bounds=new Rect(); node.getBoundsInScreen(bounds);
+        if (!path.isEmpty() && node.isVisibleToUser() && !bounds.isEmpty() &&
+            (query.isEmpty() ? actionable || !name.isEmpty() : searchable.contains(query))) {
+            JSONObject match=response("name",name,"role",cap(node.getClassName(),120),"resource_id",resourceId,
+                "bounds",response("x",bounds.left,"y",bounds.top,"width",bounds.width(),"height",bounds.height()));
+            if (actionable) {
+                String ref="a"+UUID.randomUUID().toString().replace("-","");
+                refs.put(ref,new Target(windowId,signature(node),path));
+                try { match.put("ref_id",ref); }
+                catch (JSONException failure) { throw new IllegalStateException(failure); }
+            }
+            out.put(match);
+        }
+        if (path.size()>=36) return;
+        for (int i=node.getChildCount()-1;i>=0 && visited[0]<850 && out.length()<limit
+            && SystemClock.elapsedRealtime()<deadline;i--) {
+            AccessibilityNodeInfo child=node.getChild(i);
+            if (child==null) continue;
+            path.add(i);
+            try { deepScan(child,windowId,query,limit,out,path,visited,deadline); }
+            finally { path.remove(path.size()-1); child.recycle(); }
+        }
+    }
+
+    private boolean hasSensitiveFocus(AccessibilityNodeInfo root) {
+        AccessibilityNodeInfo focus=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        try { return focus!=null && sensitive(focus); }
+        finally { if (focus!=null) focus.recycle(); }
+    }
+
     private JSONObject mutate(HubService session,AccessibilityNodeInfo root,JSONObject args,boolean typing,long expires) {
         Target target=refs.get(args.optString("ref_id"));
         String expected=args.optString("window_id");
@@ -195,6 +355,9 @@ public final class PhoneAccess extends AccessibilityService {
             case "android_open_app":
                 openApp(session,args.optString("package_id"),result,expires);
                 return;
+            case "android_observe":
+                observe(session,args,result,expires);
+                return;
             default:
                 break;
         }
@@ -239,11 +402,8 @@ public final class PhoneAccess extends AccessibilityService {
                     tap(root,args,result); break;
                 case "screenshot":
                     if (args.optInt("screen",0)!=0) { result.complete(error("Only screen 0 is available")); break; }
-                    AccessibilityNodeInfo focused=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-                    try {
-                        if (focused!=null && sensitive(focused)) { result.complete(error("Protected input is focused")); break; }
-                    } finally { if (focused!=null) focused.recycle(); }
-                    capture(session,window(root),result); break;
+                    if (hasSensitiveFocus(root)) { result.complete(error("Protected input is focused")); break; }
+                    capture(session,window(root),result,false); break;
                 default:
                     result.complete(error("Action unavailable on Android"));
             }
@@ -368,18 +528,20 @@ public final class PhoneAccess extends AccessibilityService {
             return response("ok",true,"app",app);
         } catch (RuntimeException failure) { return error("Android could not open this app"); }
     }
-    private void capture(HubService session,String expected,CompletableFuture<JSONObject> result) {
+    private void capture(HubService session,String expected,CompletableFuture<JSONObject> result,boolean fallback) {
         takeScreenshot(Display.DEFAULT_DISPLAY,getMainExecutor(),new TakeScreenshotCallback() {
             @Override public void onFailure(int code) { result.complete(error("Android blocked screen capture ("+code+")")); }
             @Override public void onSuccess(ScreenshotResult shot) {
                 try (HardwareBuffer buffer=shot.getHardwareBuffer()) {
                     if (result.isDone() || !session.authorized()) { result.complete(error("Capture permission revoked")); return; }
-                    AccessibilityNodeInfo currentRoot=getRootInActiveWindow();
+                    AccessibilityNodeInfo currentRoot=observationRoot();
                     if (currentRoot==null) { result.complete(error("Screen changed during capture")); return; }
+                    String packageId;
                     try {
-                        if (protectedWindow(currentRoot) || !expected.equals(window(currentRoot))) {
+                        if (protectedWindow(currentRoot) || hasSensitiveFocus(currentRoot) || !expected.equals(window(currentRoot))) {
                             result.complete(error("Screen changed during capture")); return;
                         }
+                        packageId=foreground(currentRoot);
                     } finally { currentRoot.recycle(); }
                     Bitmap image=Bitmap.wrapHardwareBuffer(buffer,shot.getColorSpace());
                     if (image==null) { result.complete(error("Capture unavailable")); return; }
@@ -394,7 +556,9 @@ public final class PhoneAccess extends AccessibilityService {
                             while (bytes.size()>550000 && quality>=28);
                             if (bytes.size()>550000 || !session.authorized())
                                 result.complete(error("Capture exceeds the hub limit or permission was revoked"));
-                            else result.complete(response("ok",true,"width",copy.getWidth(),"height",copy.getHeight(),
+                            else result.complete(response("ok",true,"source","screenshot",
+                                "window_id",expected,"foreground",packageId,"width",copy.getWidth(),"height",copy.getHeight(),
+                                "fallback_reason",fallback ? "No usable elements after two accessibility passes" : JSONObject.NULL,
                                 "image",android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.NO_WRAP)));
                         } catch (RuntimeException failure) { result.complete(error("Could not encode capture")); }
                         finally { copy.recycle(); }

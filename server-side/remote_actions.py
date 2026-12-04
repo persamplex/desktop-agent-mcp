@@ -95,17 +95,27 @@ def task_state(agent):
         r=c.execute('SELECT id,label,expires FROM task_sessions WHERE agent=?',(agent,)).fetchone()
         return {'state':'active','task_id':r[0],'label':r[1],'remaining_seconds':max(0,round(r[2]-time.time()))} if r else {'state':'idle'}
 
-def enqueue(agent,op,args):
+class TaskRequired(ValueError):
+    pass
+
+def renew_required_task(c,agent):
+    deadline=time.time()+120
+    if not c.execute("UPDATE task_sessions SET expires=? WHERE agent=?",(deadline,agent)).rowcount:
+        raise TaskRequired("Start a task with agent_task_start before using control tools.")
+
+def enqueue(agent,op,args,*,require_task=False):
     with db() as c:
         expire(c)
         if busy(c,agent): raise ValueError('Device busy')
+        if require_task: renew_required_task(c,agent)
         jid=secrets.token_hex(12)
         c.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?,?)',(jid,agent,time.time(),'queued',op,json.dumps(args),None))
     return jid
-def enqueue_batch(agent,steps):
+def enqueue_batch(agent,steps,*,require_task=False):
     with db() as c:
         expire(c)
         if busy(c,agent): raise ValueError('Device busy')
+        if require_task: renew_required_task(c,agent)
         bid=secrets.token_hex(12)
         c.execute("INSERT INTO batches(id,agent,created,state,steps,idx,attempt,results,inflight) VALUES(?,?,?,'running',?,0,0,'[]',NULL)",(bid,agent,time.time(),json.dumps(steps)))
     return bid
@@ -127,6 +137,11 @@ def heartbeat(agent,msg,reply):
             c.execute("UPDATE jobs SET state='disabled',args='{}' WHERE agent=? AND operation IN ('file_read','file_edit') AND state IN ('queued','delivered')",(agent,))
         if not msg.get('info',{}).get('terminal_enabled'):
             c.execute("UPDATE jobs SET state='disabled',args='{}' WHERE agent=? AND operation IN ('terminal_open','terminal_command') AND state IN ('queued','delivered')",(agent,))
+        task=c.execute('SELECT id,label,expires,last_display FROM task_sessions WHERE agent=?',(agent,)).fetchone()
+        task_state_supported=bool(msg.get('info',{}).get('task_state_supported'))
+        if task and task_state_supported:
+            reply['task_session']={'id':task[0],'label':task[1],
+                                   'remaining_ms':max(0,int((task[2]-time.time())*1000))}
         result=msg.get('action_result')
         b=c.execute("SELECT id,created,steps,idx,attempt,results,inflight FROM batches WHERE agent=? AND state='running'",(agent,)).fetchone()
         if b:
@@ -191,13 +206,12 @@ def heartbeat(agent,msg,reply):
             c.execute('DELETE FROM notices WHERE agent=?',(agent,))
         elif not reply.get('preview_job') and not reply.get('remote_job'):
             row=c.execute('SELECT text FROM notices WHERE agent=?',(agent,)).fetchone()
-            task=c.execute('SELECT label,last_display FROM task_sessions WHERE agent=?',(agent,)).fetchone()
             text=None
             if row:
                 c.execute('DELETE FROM notices WHERE agent=?',(agent,))
                 text=row[0]
-            elif task and time.time()-task[1]>=2.0 and not busy(c,agent):
-                text=task[0]
+            elif task and not task_state_supported and time.time()-task[3]>=2.0 and not busy(c,agent):
+                text=task[1]
             if text is not None:
                 reply['preview_job']=secrets.token_hex(12)
                 reply['activity']={'kind':'thinking','text':text,'remaining_ms':3200 if task else 2000}

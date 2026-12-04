@@ -1,4 +1,4 @@
-# Android client (0.3.1)
+# Android client (0.4)
 
 Build with JDK 17, Gradle 8.9, and Android SDK Platform 35.
 
@@ -13,3 +13,12 @@ Register the phone in Desktop Agent Hub. Enter its WebSocket URL and device key,
 The Android client checks for commands every 300 ms while control is ready and roughly once per second while control is unavailable. It sends action results without waiting for the next scheduled heartbeat. The server continues to check local control and enrollment for every command.
 
 See [server-side setup](../server-side/README.md#android-tools-and-mcpjungle) for Android tools and gateway registration.
+
+
+## GitHub Actions
+
+Android source changes on main trigger the Android build workflow. Download the APK and checksum from the DesktopAgentHub-Android artifact. Pull requests also build a debug APK.
+
+A main-branch build publishes an upgrade-compatible release when ANDROID_KEYSTORE_B64 and ANDROID_KEYSTORE_PASSWORD are configured as Actions secrets. Use the existing PKCS12 release key with alias local-agent. Without both secrets the workflow provides a debug artifact with a separate signing identity. It cannot update a production-signed installation.
+
+Call agent_task_start before using control tools and agent_task_end afterward. The floating island shows the active task between commands. Use android_observe for the accessibility pass, a refreshed deeper scan, and then an optional screenshot of the same foreground window.

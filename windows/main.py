@@ -374,7 +374,7 @@ class ToggleSwitch(QCheckBox):
 class Window(ConnectionWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Desktop Agent Hub | 0.20')
+        self.setWindowTitle('Desktop Agent Hub | 0.21')
         self.prefs=settings('Connection')
         self._quitting=False
         self.setStyleSheet('')
@@ -450,6 +450,10 @@ class Window(ConnectionWindow):
         self.preview_timer=QTimer(self); self.preview_timer.setSingleShot(True); self.preview_timer.timeout.connect(self.end_preview)
         self.overlay_mode=None; self.idle=False
         self.idle_timer=QTimer(self); self.idle_timer.setSingleShot(True); self.idle_timer.timeout.connect(self.collapse_island)
+        self.task_label=''
+        self.task_timer=QTimer(self); self.task_timer.setSingleShot(True)
+        self.task_timer.timeout.connect(lambda: self.render_task(None))
+        self.events.task.connect(self.render_task)
         saved_display=self.prefs.value('display','')
         saved_index=next((i for i,screen in enumerate(self.screens) if screen.name()==saved_display),0)
         self.select.setCurrentIndex(saved_index)
@@ -666,7 +670,7 @@ class Window(ConnectionWindow):
         if 'Connecting' in m: return 'connecting','#a5b1ff'
         return 'offline','#a0aabf'
     def collapse_island(self):
-        if not self.overlays or self.preview_active: return
+        if not self.overlays or self.preview_active or self.task_label: return
         mode,color=self.island_mode()
         if mode not in ('online','offline'): return
         self.idle=True
@@ -678,6 +682,13 @@ class Window(ConnectionWindow):
             self.idle_timer.stop(); self.overlay_mode=None; self.island.breathe.stop(); self.island.hide(); self.dock.hide(); self.border.hide_preview(); return
         if self.preview_active: return
         mode,color=self.island_mode()
+        if self.task_label:
+            if self.island.activity_label!=self.task_label or not self.island.active or not self.island.isVisible():
+                self.idle_timer.stop(); self.idle=False
+                self.island.activity_kind='thinking'; self.island.activity_label=self.task_label
+                self.island.update_state('PREVIEW | Thinking',color,360)
+                self.dock.hide()
+            return
         changed=mode!=self.overlay_mode or not self.island.isVisible()
         if changed:
             self.overlay_mode=mode; self.idle=False; self.idle_timer.stop()
@@ -721,6 +732,15 @@ class Window(ConnectionWindow):
         self.activity_history=(self.activity_history+[text])[-12:]
         self.activity_line.setText('Last activity: '+text)
         self.activity_line.setToolTip('\n'.join(self.activity_history))
+    def render_task(self,state):
+        remaining=int(state.get('remaining_ms',0)) if isinstance(state,dict) and self.remote_enabled else 0
+        label=(str(state.get('label') or 'Thinking...')[:65] if remaining>0 else '')
+        self.task_timer.stop()
+        if remaining>0: self.task_timer.start(min(120000,remaining))
+        if self.task_label!=label:
+            self.task_label=label
+            self.overlay_mode=None
+            self.update_overlay()
     def remote_action(self,payload):
         try:
             job=json.loads(payload)
