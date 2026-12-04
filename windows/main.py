@@ -374,7 +374,7 @@ class ToggleSwitch(QCheckBox):
 class Window(ConnectionWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Desktop Agent Hub | 0.21')
+        self.setWindowTitle('Desktop Agent Hub | 0.22')
         self.prefs=settings('Connection')
         self._quitting=False
         self.setStyleSheet('')
@@ -829,4 +829,31 @@ if __name__=='__main__':
     if len(sys.argv)==3 and sys.argv[1]=='--self-test':
         from release_selftest import run
         sys.exit(run(sys.argv[2]))
-    app=QApplication(sys.argv); app.setQuitOnLastWindowClosed(False); w=Window(); w.show(); sys.exit(app.exec())
+    app=QApplication(sys.argv); app.setQuitOnLastWindowClosed(False); w=Window(); w.show()
+    import os, threading, queue, updater
+    results=queue.Queue()
+    def check_update():
+        def worker():
+            try:
+                result=updater.stage()
+                if result: results.put(result)
+            except Exception:
+                pass
+        threading.Thread(target=worker,daemon=True).start()
+    def apply_update():
+        if results.empty(): return
+        staged,target,tag=results.get()
+        answer=QMessageBox.question(w,'Desktop Agent Hub update',f'Install {tag} and restart now?')
+        if answer==QMessageBox.StandardButton.Yes:
+            try:
+                updater.install(staged,target)
+                w.quit_application()
+            except Exception as exc:
+                QMessageBox.warning(w,'Update failed',str(exc))
+        else:
+            staged.unlink(missing_ok=True)
+    if os.environ.get('DESKTOP_HUB_AUTO_UPDATE')=='1':
+        update_timer=QTimer(w); update_timer.timeout.connect(check_update); update_timer.start(6*60*60*1000)
+        poll_timer=QTimer(w); poll_timer.timeout.connect(apply_update); poll_timer.start(1000)
+        QTimer.singleShot(15000,check_update)
+    sys.exit(app.exec())
