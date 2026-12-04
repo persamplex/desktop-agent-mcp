@@ -24,7 +24,7 @@ WINDOW = re.compile(r"w-[a-zA-Z0-9_-]+\Z")
 ALLOWED_TOOLS = {
     "desktop_status", "desktop_list_windows", "desktop_snapshot",
     "desktop_click", "desktop_type", "desktop_set_value",
-    "desktop_focus", "desktop_select", "desktop_select_all",
+    "desktop_focus", "desktop_select", "desktop_press",
 }
 
 
@@ -204,7 +204,7 @@ class Engine:
             cursor = listing.get("nextCursor")
             if not cursor:
                 break
-        missing = (ALLOWED_TOOLS - {"desktop_set_value", "desktop_focus", "desktop_select", "desktop_select_all"}) - self.names
+        missing = (ALLOWED_TOOLS - {"desktop_set_value", "desktop_focus", "desktop_select", "desktop_press"}) - self.names
         if missing:
             self.close()
             raise RuntimeError("Native MCP is missing required tools: " + ", ".join(sorted(missing)))
@@ -341,7 +341,7 @@ class Engine:
                 call_args["text"] = content
             tool = {"native_click":"desktop_click", "native_type":"desktop_type",
                     "native_focus":"desktop_focus", "native_select":"desktop_select",
-                    "native_select_all":"desktop_select_all"}[operation]
+                    "native_select_all":"desktop_press"}[operation]
             if operation in ("native_focus", "native_select", "native_select_all"):
                 if not self.foreground_matches(owner,deadline,permitted):
                     return {"ok":False,"error":"Target window is not foreground"}
@@ -356,6 +356,17 @@ class Engine:
                 if not fresh.get("ok") or len(candidates)!=1 or not self.foreground_matches(owner,deadline,permitted):
                     return {"ok":False,"error":"Target changed before selection","inspection":fresh}
                 call_args["ref_id"]=candidates[0]
+                if operation == "native_select":
+                    value=args.get("value","")
+                    if not isinstance(value,str) or not 1<=len(value)<=500 or any(ord(c)<32 for c in value):
+                        return {"ok":False,"error":"Supply the observed option name or value"}
+                    call_args["value"]=value
+                elif operation == "native_select_all":
+                    current=self.contexts[candidates[0]]
+                    if not current["focused"] or current["signature"][0] not in ("textfield","textarea","edit"):
+                        return {"ok":False,"error":"Focus the observed editable field first"}
+                    # Only this fixed shortcut is exposed; never accept arbitrary key combos.
+                    call_args={"combo":"ctrl+a","window_id":owner}
             if operation == "native_type" and ("\n" in content or "\r" in content or "\t" in content):
                 self.start(deadline, permitted)
                 if "desktop_set_value" not in self.names:
