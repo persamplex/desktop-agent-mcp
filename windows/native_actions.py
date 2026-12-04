@@ -24,6 +24,7 @@ WINDOW = re.compile(r"w-[a-zA-Z0-9_-]+\Z")
 ALLOWED_TOOLS = {
     "desktop_status", "desktop_list_windows", "desktop_snapshot",
     "desktop_click", "desktop_type", "desktop_set_value",
+    "desktop_focus", "desktop_select", "desktop_select_all",
 }
 
 
@@ -103,6 +104,7 @@ class Engine:
     def close(self):
         p, self.proc = self.proc, None
         self.names.clear()
+        self.schemas.clear()
         self.refs.clear()
         self.contexts.clear()
         if p is not None:
@@ -202,7 +204,7 @@ class Engine:
             cursor = listing.get("nextCursor")
             if not cursor:
                 break
-        missing = (ALLOWED_TOOLS - {"desktop_set_value"}) - self.names
+        missing = (ALLOWED_TOOLS - {"desktop_set_value", "desktop_focus", "desktop_select", "desktop_select_all"}) - self.names
         if missing:
             self.close()
             raise RuntimeError("Native MCP is missing required tools: " + ", ".join(sorted(missing)))
@@ -315,7 +317,7 @@ class Engine:
                 return bounded(self.windows(deadline, permitted))
             if operation == "native_snapshot":
                 return bounded(self.snapshot(args, deadline, permitted))
-            if operation not in ("native_click", "native_type"):
+            if operation not in ("native_click", "native_type", "native_focus", "native_select", "native_select_all"):
                 return {"ok": False, "error": "Unsupported native operation"}
             ref = args.get("ref_id", "")
             if not isinstance(ref, str) or not REF.fullmatch(ref):
@@ -337,7 +339,23 @@ class Engine:
                 call_args["ref_id"]=current
                 call_args["timeout_ms"]=min(2200,max(100,int((deadline-time.monotonic())*1000)-100))
                 call_args["text"] = content
-            tool = "desktop_click" if operation == "native_click" else "desktop_type"
+            tool = {"native_click":"desktop_click", "native_type":"desktop_type",
+                    "native_focus":"desktop_focus", "native_select":"desktop_select",
+                    "native_select_all":"desktop_select_all"}[operation]
+            if operation in ("native_focus", "native_select", "native_select_all"):
+                if not self.foreground_matches(owner,deadline,permitted):
+                    return {"ok":False,"error":"Target window is not foreground"}
+                self.start(deadline,permitted)
+                if tool not in self.names:
+                    return {"ok":False,"error":"Installed native engine does not expose "+tool}
+                previous=self.contexts.get(ref)
+                if not previous:
+                    return {"ok":False,"error":"Take a fresh snapshot"}
+                fresh=self.snapshot({"window_id":owner,"interactive_only":True},deadline,permitted)
+                candidates=[r for r,c in self.contexts.items() if c["window"]==owner and c["title"]==previous["title"] and c["tabs"]==previous["tabs"] and c["signature"]==previous["signature"]]
+                if not fresh.get("ok") or len(candidates)!=1 or not self.foreground_matches(owner,deadline,permitted):
+                    return {"ok":False,"error":"Target changed before selection","inspection":fresh}
+                call_args["ref_id"]=candidates[0]
             if operation == "native_type" and ("\n" in content or "\r" in content or "\t" in content):
                 self.start(deadline, permitted)
                 if "desktop_set_value" not in self.names:
