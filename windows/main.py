@@ -374,7 +374,7 @@ class ToggleSwitch(QCheckBox):
 class Window(ConnectionWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Desktop Agent Hub | 0.22')
+        self.setWindowTitle('Desktop Agent Hub | 0.23')
         self.prefs=settings('Connection')
         self._quitting=False
         self.setStyleSheet('')
