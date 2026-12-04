@@ -282,7 +282,7 @@ public final class HubService extends Service {
                         "monitors",new JSONArray().put(object("name","Android display","width",display.width(),"height",display.height())),
                         "preview_supported",true,"remote_supported",true,"remote_enabled",blocker.isEmpty(),"control_blocker",blocker,
                         "native_supported",PhoneAccess.current!=null,"file_supported",false,"file_enabled",false,
-                        "terminal_supported",false,"terminal_enabled",false,"client_version","android-0.4",
+                        "terminal_supported",false,"terminal_enabled",false,"client_version","android-"+BuildConfig.VERSION_NAME,
                         "android_app_tools",true,"android_find_elements",true,"android_observe",true,"task_state_supported",true,"overlay_visible",island!=null,
                         "battery_exempt",getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
                     JSONObject beat=object("type","heartbeat","sent",sent,"info",info);
