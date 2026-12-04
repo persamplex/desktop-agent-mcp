@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
+    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
 )
 
 def annotate_device(device):
@@ -95,6 +95,8 @@ async def agent_preview_wait(agent:str,activity:Literal['thinking','mouse','scre
 from mcp.server.fastmcp import Image
 from mcp.types import TextContent, ImageContent
 from remote_actions import enqueue, poll, cancel, TaskRequired, wake, trace_read, live_start, live_read, live_stop
+import remote_actions as _remote
+import ui_atlas
 import base64
 
 ANDROID_BLOCKERS = {
@@ -400,6 +402,8 @@ def android_status(agent:str)->dict:
             available.remove("android_browse")
         if not info.get("android_live_v7"):
             available=[t for t in available if not t.startswith("android_live_")]
+        if not info.get("android_atlas_v8"):
+            available=[t for t in available if not t.startswith("android_atlas_") and t!="android_live_suggest"]
     return {"ok":True,"device":device["name"],"state":device["state"],"version":info.get("client_version"),
             "control_ready":device["control_ready"],"control_blocker":control_error(device),
             "accessibility_connected":info.get("native_supported") if available else None,
@@ -484,13 +488,14 @@ def live_device(agent):
     return device,None
 
 @mcp.tool()
-async def android_live_start(agent:str,task_id:str,package_id:str,seconds:int=60)->dict:
+async def android_live_start(agent:str,task_id:str,package_id:str,seconds:int=60,learn:bool=False)->dict:
     """Opt in to live element updates for one explicitly authorized foreground Android app, only during your existing task. Bounded 10–120 seconds, no screenshots or editable values. Start a task and open the intended app first. Stop the stream or end the task when done."""
     if not re.fullmatch(r"[a-f0-9]{24}",task_id) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+",package_id) or len(package_id)>255 or not 10<=seconds<=120:
         return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an existing task, observed package, and 10–120 seconds"}
     device,error=live_device(agent)
     if error is not None:return error
-    return await asyncio.to_thread(live_start,device["id"],task_id,package_id,seconds)
+    if learn and not device["info"].get("android_atlas_v8"):return {"ok":False,"error":"Android 0.12 is required for opt-in structural learning"}
+    return await asyncio.to_thread(live_start,device["id"],task_id,package_id,seconds,learn)
 
 @mcp.tool()
 async def android_live_read(agent:str,stream_id:str,since_revision:int|None=None,wait_ms:int=0)->dict:
@@ -525,6 +530,37 @@ async def android_live_stop(agent:str,task_id:str,stream_id:str)->dict:
     device,error=android_device(agent)
     if error is not None:return error
     return await asyncio.to_thread(live_stop,device["id"],task_id,stream_id)
+
+@mcp.tool()
+async def android_live_suggest(agent:str,stream_id:str,query:str,limit:int=5)->dict:
+    """Rank current live selectable controls by normalized name, common Persian/English aliases and edit similarity. Suggestions only: do not auto-click uncertain or similar matches."""
+    if not 1<=len(query.strip())<=100 or not 1<=limit<=10:return {"ok":False,"error":"Invalid query"}
+    device,error=live_device(agent)
+    if error is not None:return error
+    frame=await asyncio.to_thread(live_read,device["id"],stream_id)
+    return ui_atlas.suggest(frame,query,limit)
+
+def _atlas_read(agent,package,limit):
+    with _remote.db() as c:return ui_atlas.read(c,agent,package,limit)
+def _atlas_clear(agent):
+    with _remote.db() as c:ui_atlas.clear(c,agent)
+
+@mcp.tool()
+async def android_atlas_read(agent:str,package_id:str,limit:int=8)->dict:
+    """Read previously learned structural states and observed click transitions before planning a new task. Only opt-in scoped learning, no raw app text or notifications. Historical hints are never a live selector; verify every action against current UI."""
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+",package_id) or not 1<=limit<=16:return {"ok":False,"error":"Invalid package or limit"}
+    device,error=live_device(agent)
+    if error is not None:return error
+    return await asyncio.to_thread(_atlas_read,device["id"],package_id,limit)
+
+@mcp.tool()
+async def android_atlas_clear(agent:str)->dict:
+    """Clear learned server and device structural memory. Requires an existing active task for the device clear command."""
+    device,error=live_device(agent)
+    if error is not None:return error
+    await asyncio.to_thread(_atlas_clear,device["id"])
+    result=await android_action(agent,"android_atlas_clear",{"label":"Clearing structural memory"})
+    return {**result,"server_memory_cleared":True}
 
 class AndroidBrowsePage(BaseModel):
     url: str

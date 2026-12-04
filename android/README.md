@@ -58,3 +58,6 @@ Snapshots and post-action inspections include `page_report`: bounded actionable 
 ### 0.11.0 — Reflex V7 Live UI
 
 Task-scoped opt-in live controls, separate IDs from standard snapshot refs. Bounded accessibility scan while idle, event-triggered refresh, acknowledged deltas over the existing authenticated connection. No editable field values, no screenshots, no history. Sensitive focus or other foreground apps invalidate the frame. Live click checks current revision, window, target signature and authorization before a single native action. Stop, disconnect and expiry clear the session.
+
+### 0.12.0 — Reflex V8 UI Atlas
+Opt-in learning via `android_live_start(...,learn=true)`. Bounded structural tree (paths, roles, hashed resource identifiers, fixed generic control labels, state flags), in-memory local cache and observed transitions after accepted live clicks. No background cross-app surveillance, notification contents, typed text, screenshots or raw screen text history. Live click may recover a unique semantic identity when geometry changes; current app/window and permission are mandatory. Selected and disabled controls now appear in live frames. Historical states are hints, not authority to execute.

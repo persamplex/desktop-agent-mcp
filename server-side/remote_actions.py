@@ -1,4 +1,5 @@
 import json,time,sqlite3,secrets,socket,re
+import ui_atlas
 from contextlib import contextmanager
 TIMEOUT=10
 WAKE_PATH='/dev/shm/desktop-hub-wake.sock'
@@ -23,6 +24,7 @@ def db():
         conn.execute("CREATE TABLE IF NOT EXISTS task_sessions (agent TEXT PRIMARY KEY, id TEXT NOT NULL, label TEXT NOT NULL, expires REAL NOT NULL, last_display REAL NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS trace_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, task TEXT NOT NULL, job TEXT NOT NULL, event TEXT NOT NULL, operation TEXT NOT NULL, stamp REAL NOT NULL, mono REAL NOT NULL, metrics TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS live_ui (agent TEXT PRIMARY KEY, task TEXT NOT NULL, id TEXT NOT NULL, package TEXT NOT NULL, expires REAL NOT NULL, received REAL NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT -1, frame TEXT NOT NULL DEFAULT '', delta TEXT NOT NULL DEFAULT '')")
+        ui_atlas.init(conn)
         now=time.time()
         conn.execute("DELETE FROM live_ui WHERE expires<=? OR NOT EXISTS (SELECT 1 FROM task_sessions t WHERE t.agent=live_ui.agent AND t.id=live_ui.task AND t.expires>?)",(now,now))
         conn.execute("UPDATE live_ui SET frame='',delta='',revision=-1,received=0 WHERE received>0 AND received<?",(now-2.5,))
@@ -175,7 +177,7 @@ def clean_result(result):
     return result
 
 # Task-scoped latest frame only, stored in the volatile IPC database.
-def live_start(agent,tid,package,seconds=60):
+def live_start(agent,tid,package,seconds=60,learn=False):
     with db() as c:
         expire(c)
         task=c.execute("SELECT id,expires FROM task_sessions WHERE agent=?",(agent,)).fetchone()
@@ -184,6 +186,8 @@ def live_start(agent,tid,package,seconds=60):
         sid=secrets.token_hex(12)
         c.execute("INSERT OR REPLACE INTO live_ui(agent,task,id,package,expires) VALUES(?,?,?,?,?)",
                   (agent,tid,sid,package,min(task[1],time.time()+seconds)))
+        c.execute("DELETE FROM atlas_consent WHERE agent=?",(agent,))
+        if learn:c.execute("INSERT INTO atlas_consent VALUES(?,?,?,?)",(agent,tid,sid,package))
     wake(agent)
     return {"ok":True,"stream_id":sid,"package_id":package,"expires_in_seconds":seconds}
 
@@ -196,6 +200,7 @@ def live_stop(agent,tid,sid):
 def live_disconnect(agent):
     with db() as c:
         c.execute("DELETE FROM live_ui WHERE agent=?",(agent,))
+        c.execute("DELETE FROM atlas_consent WHERE agent=?",(agent,))
 
 def live_elements(rows):
     if not isinstance(rows,list) or len(rows)>64: raise ValueError("invalid elements")
@@ -286,10 +291,14 @@ def live_heartbeat(c,agent,msg,reply,task):
             c.execute("UPDATE live_ui SET received=?,revision=?,frame=?,delta=CASE WHEN revision=? THEN delta ELSE ? END WHERE agent=? AND id=?",
                       (time.time()-age/1000,new_revision,json.dumps(frame,ensure_ascii=False),new_revision,json.dumps(delta,ensure_ascii=False),agent,sid))
             revision=new_revision
+            if msg.get("info",{}).get("android_atlas_v8") and frame["state"]=="ready" and c.execute("SELECT 1 FROM atlas_consent WHERE agent=? AND task=? AND stream=? AND package=?",(agent,tid,sid,package)).fetchone():
+                try: ui_atlas.learn(c,agent,package,update.get("atlas"))
+                except (ValueError,TypeError,KeyError,OverflowError): pass
         except (ValueError,TypeError,KeyError,OverflowError):
             revision=-1
             c.execute("UPDATE live_ui SET received=0,revision=-1,frame='',delta='' WHERE agent=? AND id=?",(agent,sid))
-    reply["live_ui"]={"id":sid,"package_id":package,"remaining_ms":max(0,int((min(expires,task[2])-time.time())*1000)),"revision":revision}
+    reply["live_ui"]={"id":sid,"package_id":package,"remaining_ms":max(0,int((min(expires,task[2])-time.time())*1000)),"revision":revision,
+        "learn":bool(c.execute("SELECT 1 FROM atlas_consent WHERE agent=? AND task=? AND stream=? AND package=?",(agent,tid,sid,package)).fetchone())}
 
 def live_read(agent,sid,since=None):
     with db() as c:
@@ -320,6 +329,7 @@ def heartbeat(agent,msg,reply):
             c.execute('DELETE FROM notices WHERE agent=?',(agent,))
             c.execute('DELETE FROM task_sessions WHERE agent=?',(agent,))
             c.execute('DELETE FROM live_ui WHERE agent=?',(agent,))
+            ui_atlas.clear(c,agent)
             return
         if not msg.get('info',{}).get('file_enabled'):
             c.execute("UPDATE jobs SET state='disabled',args='{}' WHERE agent=? AND operation IN ('file_read','file_edit') AND state IN ('queued','delivered')",(agent,))

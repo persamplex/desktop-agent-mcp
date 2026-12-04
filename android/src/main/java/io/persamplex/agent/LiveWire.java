@@ -28,6 +28,8 @@ final class LiveWire {
                 for (String id:before.keySet()) if (!after.containsKey(id)) removed.put(id);
                 out.put("upsert",upsert);out.put("removed",removed);out.put("order",order);
             }
+            JSONObject atlas=frame.optJSONObject("atlas");
+            if(atlas!=null)out.put("atlas",atlas);
             return out;
         } catch (JSONException invalid) {return null;}
     }

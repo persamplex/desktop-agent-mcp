@@ -83,7 +83,8 @@ public final class PhoneAccess extends AccessibilityService {
     private String liveId="",livePackage="";
     private HubService liveSession;
     private long liveUntil,liveLastCapture,liveSequence,liveScheduledAt;
-    private boolean liveBusy;
+    private boolean liveBusy,liveLearn;
+    private final UiAtlas atlas=new UiAtlas();
     private final Map<String,Target> liveTargets=new HashMap<>();
     private final Runnable liveCapture=() -> {liveScheduledAt=0;captureLive();};
     JSONObject liveFrame() { return liveFrame; }
@@ -98,18 +99,19 @@ public final class PhoneAccess extends AccessibilityService {
             }
             boolean changed=!id.equals(liveId) || !pkg.equals(livePackage) || liveSession!=session;
             liveId=id;livePackage=pkg;liveSession=session;liveUntil=SystemClock.elapsedRealtime()+remaining;
+            liveLearn=config.optBoolean("learn",false);
             if (changed) {
-                liveFrame=null;liveTargets.clear();liveSequence=0;liveLastCapture=0;
+                liveFrame=null;liveTargets.clear();liveSequence=0;liveLastCapture=0;atlas.resetSession();
                 main.removeCallbacks(liveCapture);liveScheduledAt=0;scheduleLive(0);
             } else if (!main.hasCallbacks(liveCapture)) scheduleLive(0);
         });
     }
     void disconnectLive(HubService session) {
-        main.post(() -> { if (liveSession==session) stopLive(); });
+        main.post(() -> { if (liveSession==session) stopLive();atlas.clear(); });
     }
     private void stopLive() {
         main.removeCallbacks(liveCapture);liveScheduledAt=0;
-        liveId="";livePackage="";liveSession=null;liveUntil=0;liveFrame=null;liveTargets.clear();
+        liveId="";livePackage="";liveSession=null;liveUntil=0;liveFrame=null;liveTargets.clear();liveLearn=false;atlas.resetSession();
     }
     private boolean liveAllowed() {
         return !liveId.isEmpty() && liveSession!=null && current==this &&
@@ -159,7 +161,7 @@ public final class PhoneAccess extends AccessibilityService {
         return single;
     }
     private void captureLive() {
-        if (!liveAllowed()) { stopLive();return; }
+        if (!liveAllowed()) { if (liveSession!=null && !liveSession.authorized()) atlas.clear();stopLive();return; }
         if (liveBusy) { scheduleLive(350);return; }
         long started=SystemClock.elapsedRealtime();
         liveLastCapture=started;
@@ -172,7 +174,7 @@ public final class PhoneAccess extends AccessibilityService {
             }
             String windowId=window(root);
             Rect frame=new Rect();root.getBoundsInScreen(frame);
-            JSONArray elements=new JSONArray();
+            JSONArray elements=new JSONArray(),structure=new JSONArray();
             Map<String,Target> targets=new HashMap<>();
             queue.add(new LiveNode(AccessibilityNodeInfo.obtain(root),new ArrayList<>()));
             int scanned=0;
@@ -184,17 +186,22 @@ public final class PhoneAccess extends AccessibilityService {
                     if (sensitive(n) || n.getWindowId()!=root.getWindowId()) continue;
                     Rect bounds=new Rect();n.getBoundsInScreen(bounds);
                     boolean visible=n.isVisibleToUser() && !bounds.isEmpty() && Rect.intersects(frame,bounds);
-                    if (visible && n.isEnabled() && (clickable(n) || n.isEditable() || n.isScrollable())) {
+                    if (liveLearn && visible && structure.length()<96) {
+                        structure.put(UiAtlas.node(entry.path,cap(n.getClassName(),100),
+                            cap(n.getViewIdResourceName(),140),livePackage,n.isEditable()?"":streamLabel(n),states(n)));
+                    }
+                    if (visible && (clickable(n) || n.isEditable() || n.isScrollable() || n.isSelected() || n.isCheckable())) {
                         String name=streamLabel(n);
                         String role=cap(n.getClassName(),100);
                         String resource=cap(n.getViewIdResourceName(),140);
                         String key=UUID.nameUUIDFromBytes((windowId+"|"+entry.path+"|"+role+"|"+resource+"|"+name)
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString().replace("-","");
-                        boolean selectable=clickable(n) && !n.isEditable() && !name.isEmpty();
+                        String identity=stableIdentity(n);
+                        boolean selectable=n.isEnabled() && clickable(n) && !n.isEditable() && !name.isEmpty() && !identity.isEmpty();
                         elements.put(response("id",key,"name",name,"role",role,"states",states(n),
                             "bounds",response("x",bounds.left,"y",bounds.top,"width",bounds.width(),"height",bounds.height()),
                             "selectable",selectable));
-                        if (selectable) targets.put(key,new Target(windowId,signature(n),stableIdentity(n),entry.path));
+                        if (selectable) targets.put(key,new Target(windowId,signature(n),identity,entry.path));
                     }
                     if (n.isEditable() || entry.path.size()>=36 || (!visible && entry.path.size()>2 &&
                         (bounds.isEmpty() || !Rect.intersects(frame,bounds)))) continue;
@@ -216,10 +223,11 @@ public final class PhoneAccess extends AccessibilityService {
                 elements.toString().equals(String.valueOf(old.optJSONArray("elements")));
             liveTargets.clear();liveTargets.putAll(targets);
             long revision=unchanged?old.optLong("revision"):++liveSequence;
+            JSONObject learned=liveLearn?atlas.observe(livePackage,structure,truncated || structure.length()>=96):null;
             liveFrame=response("stream_id",liveId,"revision",revision,"state","ready",
                 "package_id",livePackage,"window_id",windowId,"elements",elements,
                 "scan_truncated",truncated,"nodes_scanned",scanned,
-                "scan_ms",SystemClock.elapsedRealtime()-started,"captured_ms",SystemClock.elapsedRealtime());
+                "scan_ms",SystemClock.elapsedRealtime()-started,"captured_ms",SystemClock.elapsedRealtime(),"atlas",learned==null?JSONObject.NULL:learned);
         } catch (RuntimeException failure) {liveState("unavailable");}
         finally {
             while (!queue.isEmpty()) queue.removeFirst().node.recycle();
@@ -232,22 +240,30 @@ public final class PhoneAccess extends AccessibilityService {
         Target target=liveTargets.get(args.optString("element_id"));
         if (!liveAllowed() || liveSession!=session || frame==null || target==null ||
             !liveId.equals(args.optString("stream_id")) || !"ready".equals(frame.optString("state")) ||
-            frame.optLong("revision")!=args.optLong("revision",-1) ||
+            frame.optLong("revision")<args.optLong("revision",-1) || args.optLong("revision",-1)<1 ||
             SystemClock.elapsedRealtime()-frame.optLong("captured_ms")>2500 ||
             !livePackage.equals(foreground(root)) || !target.window.equals(window(root)) || hasSensitiveFocus(root)) {
             result.complete(failure("LIVE_STALE","Live element is no longer current; read the stream again"));return;
         }
         AccessibilityNodeInfo node=resolvePath(root,target);
+        boolean recovered=false;
         try {
             if (node==null || !node.refresh() || !validClickNode(node,root.getWindowId()) ||
                 node.isEditable() || !target.signature.equals(signature(node)) ||
-                target.identity.isEmpty() || !target.identity.equals(stableIdentity(node)) ||
+                target.identity.isEmpty() || !target.identity.equals(stableIdentity(node))) {
+                if (node!=null) node.recycle();
+                node=uniqueIdentity(root,target.identity,Math.min(expires-500,SystemClock.elapsedRealtime()+500));
+                recovered=true;
+            }
+            if (node==null || !node.refresh() || !validClickNode(node,root.getWindowId()) ||
+                node.isEditable() || target.identity.isEmpty() || !target.identity.equals(stableIdentity(node)) ||
                 !sameForeground(root) || !liveAllowed() || result.isDone() || SystemClock.elapsedRealtime()>=expires-300) {
                 result.complete(failure("LIVE_TARGET_CHANGED","Live target changed; no click was dispatched"));return;
             }
             boolean accepted=node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            if (accepted && liveLearn) atlas.action(UiAtlas.safeLabel(streamLabel(node)),target.path);
             invalidateRefs();liveState("changing");
-            result.complete(accepted?response("ok",true,"method","live_accessibility","action_accepted",true)
+            result.complete(accepted?response("ok",true,"method","live_accessibility","action_accepted",true,"recovered_ref",recovered)
                 :failure("LIVE_CLICK_REJECTED","Native click was rejected; not retried"));
         } finally {if (node!=null) node.recycle();}
     }
@@ -259,6 +275,7 @@ public final class PhoneAccess extends AccessibilityService {
         if (!lastUiPackage.equals(getPackageName()) ||
             event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED) uiRevision++;
         if (event.getEventType()==AccessibilityEvent.TYPE_VIEW_SCROLLED) scrollRevision++;
+        if (liveLearn && liveAllowed() && lastUiPackage.equals(livePackage)) atlas.event(event.getEventType());
         if (!liveId.isEmpty() && (lastUiPackage.equals(livePackage) ||
             event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
             event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)) {
@@ -282,7 +299,7 @@ public final class PhoneAccess extends AccessibilityService {
     @Override public void onDestroy() { clearService(); super.onDestroy(); }
     private void clearService() {
         if (current==this) {
-            stopLive();current=null;
+            stopLive();atlas.clear();current=null;
             HubService hub=HubService.current;
             if (hub!=null) hub.setControl(false);
         }
@@ -959,6 +976,8 @@ public final class PhoneAccess extends AccessibilityService {
             case "android_batch":
                 startBatch(session,args,result,expires);
                 return;
+            case "android_atlas_clear":
+                atlas.clear();result.complete(response("ok",true,"local_memory_cleared",true));return;
             case "android_browse":
                 new BrowserMission(session,args,result,expires).start();
                 return;
