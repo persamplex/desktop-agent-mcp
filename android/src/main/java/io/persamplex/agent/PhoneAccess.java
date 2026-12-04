@@ -35,7 +35,7 @@ public final class PhoneAccess extends AccessibilityService {
     private void beginReflexStep(int index,String op,long started) {
         activeReflexStep=index; activeReflexOp=op; activeReflexStart=started;
         activeReflexAttempts=0; activeReflexRecoveries=0; activeReflexDispatched=false;
-        activeLearnKey="";activeLearnBefore="unknown";
+        activeLearnKey="";activeLearnBefore="unknown";activeTransitionBefore="unknown";
     }
     private JSONObject reflexTiming(long search,long attempts,long verify) {
         return response("search_and_action_ms",search,"attempts",attempts,
@@ -85,7 +85,7 @@ public final class PhoneAccess extends AccessibilityService {
     private HubService liveSession;
     private long liveUntil,liveLastCapture,liveSequence,liveScheduledAt;
     private boolean liveBusy,liveLearn;
-    private String activeLearnKey="",activeLearnBefore="unknown";
+    private String activeLearnKey="",activeLearnBefore="unknown",activeTransitionBefore="unknown";
     private int liveDeepPass;
     private final Map<String,String> liveScoreKeys=new HashMap<>();
     private final UiAtlas atlas=new UiAtlas();
@@ -1347,7 +1347,11 @@ public final class PhoneAccess extends AccessibilityService {
             if (state<0) return "Skip condition could not be verified";
         }
         String require=step.optString("require_visible");
-        if (!require.isEmpty() && reflexVisible(root,require,until)!=1) return "Required screen state not verified";
+        if (!require.isEmpty()) {
+            boolean selected=step.optBoolean("require_selected",false);
+            if(selected?!"present".equals(learnProbe(root,require,true,until)):reflexVisible(root,require,until)!=1)
+                return "Required screen state not verified";
+        }
         return "ok";
     }
     private void skipReflexStep(HubService session,String pkg,JSONArray steps,int i,JSONArray results,
@@ -1472,10 +1476,19 @@ public final class PhoneAccess extends AccessibilityService {
                         finishBatch(session,pkg,results,false,result,false,"Foreground or permission changed before dispatch"); return;
                     }
                     if (fresh && !result.isDone() && SystemClock.elapsedRealtime()<Math.min(until,expires-1100)) {
+                        if(step.optBoolean("learn_transition",false) && !expect.isEmpty()) {
+                            activeTransitionBefore=learnProbe(root,expect,step.optBoolean("expect_selected",false),
+                                Math.min(until,SystemClock.elapsedRealtime()+250));
+                            if(!node.refresh() || !eligibleExact(node,root.getWindowId(),normalized(wanted),op) ||
+                                !sameForeground(root) || !session.authorized() || result.isDone() ||
+                                SystemClock.elapsedRealtime()>=Math.min(until,expires-1100)) {
+                                finishBatch(session,pkg,results,false,result,false,"Target or deadline changed before dispatch");return;
+                            }
+                        }
                         if(liveLearn && liveAllowed() && pkg.equals(livePackage) && op.equals("click")) {
                             activeLearnKey=UiAtlas.scoreKey(pkg,cap(node.getClassName(),100),cap(node.getViewIdResourceName(),140),wanted);
                             activeLearnBefore=activeLearnKey.isEmpty()||expect.isEmpty()?"unknown":
-                                learnProbe(root,expect,false,Math.min(until,SystemClock.elapsedRealtime()+120));
+                                learnProbe(root,expect,step.optBoolean("expect_selected",false),Math.min(until,SystemClock.elapsedRealtime()+120));
                             if(!sameForeground(root) || !session.authorized() || result.isDone() || SystemClock.elapsedRealtime()>=Math.min(until,expires-1100)) {
                                 finishBatch(session,pkg,results,false,result,false,"Permission or deadline changed before dispatch");return;
                             }
@@ -1541,14 +1554,14 @@ public final class PhoneAccess extends AccessibilityService {
             if (!guard.equals("ok")) {
                 results.put(row); finishBatch(session,pkg,results,false,result,false,guard); return;
             }
-            ExactSearch search=exactNodes(root,expect,"wait",Math.min(until,expires-1200));
+            ExactSearch search=exactNodes(root,expect,steps.optJSONObject(i).optBoolean("expect_selected",false)?"selected":"wait",Math.min(until,expires-1200));
             try { verified=!search.nodes.isEmpty();verificationIncomplete=search.incomplete; } finally { recycleNodes(search.nodes); }
         } catch (RuntimeException failure) {
             results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; verification failed"); return;
         } finally { if (root!=null) root.recycle(); }
         try { row.optJSONObject("timing").put("verify_ms",SystemClock.elapsedRealtime()-dispatched); } catch (JSONException ignored) {}
         if (verified) {
-            try { row.put("verified",true); } catch (JSONException ignored) {}
+            try { row.put("verified",true);row.put("transition_verified","absent".equals(activeTransitionBefore)); } catch (JSONException ignored) {}
             if("click".equals(row.optString("op")))attachLearn(row,activeLearnKey,"absent".equals(activeLearnBefore)?"verified":"postcondition_seen");
             results.put(row);
             runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires);

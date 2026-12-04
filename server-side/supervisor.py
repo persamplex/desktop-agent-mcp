@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
+    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_skill_list", "android_skill_plan", "android_skill_run", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
 )
 
 def annotate_device(device):
@@ -97,6 +97,7 @@ from mcp.types import TextContent, ImageContent
 from remote_actions import enqueue, poll, cancel, TaskRequired, wake, trace_read, live_start, live_read, live_stop
 import remote_actions as _remote
 import ui_atlas
+import ui_skills
 import base64
 
 ANDROID_BLOCKERS = {
@@ -626,6 +627,8 @@ class AndroidBatchStep(BaseModel):
     require_visible: str=""
     skip_if_visible: str=""
     abort_if_visible: str=""
+    require_selected: bool=False
+    expect_selected: bool=False
 
 @mcp.tool()
 async def android_trace(agent:str,limit:int=60)->dict:
@@ -636,7 +639,7 @@ async def android_trace(agent:str,limit:int=60)->dict:
     return {"ok":True,"events":await asyncio.to_thread(trace_read,device["id"],limit)}
 
 @mcp.tool()
-async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=True,strict_chain:bool=False)->dict:
+async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=True,strict_chain:bool=False,learn_skill:bool=True)->dict:
     """Preferred Android 0.6 workflow: run up to eight exact-label steps locally (five on older clients) in the observed foreground app. Use known click/type/wait steps and expect labels instead of separate tool calls; wait_ms controls a bounded local wait. On Android 0.7, scroll swipes once and seek locally scrolls until an exact label is visible; use wait_ms=4000 for seek, max_scrolls=1–6. Do not query the same screen again after verified steps unless necessary. click/type require a unique actionable label; wait checks label presence. Optional expect verifies a post-action label before the next step. Stops on ambiguity, permission change, timeout or failed verification. No screenshot or blind coordinates; never retries dispatched inputs. Only use for explicitly authorized known sequences. Start a task first."""
     if not 1<=len(steps)<=8 or len(package_id)>255 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+",package_id):
         return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an observed package ID and 1–8 steps"}
@@ -652,6 +655,10 @@ async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],in
         normalized.append(step.model_dump())
     device,error=android_device(agent)
     if error is not None: return error
+    if any(x.require_selected or x.expect_selected for x in steps) and not device["info"].get("android_skills_v10"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Selected-state guards require Android 0.14"}
+    if any((x.require_selected and not x.require_visible) or (x.expect_selected and not x.expect) for x in steps):
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Selected-state guard requires a label"}
     if strict_chain and not device["info"].get("android_reflex_v4"):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.8 for Reflex V4"}
     if not device["info"].get("android_batch"):
@@ -660,13 +667,19 @@ async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],in
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.7 for scrolling"}
     if not device["info"].get("android_workflow_v2") and (len(steps)>5 or any(s.wait_ms!=1800 for s in steps)):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.6 for extended workflows"}
-    result=await android_action(agent,"android_batch",{"package_id":package_id,"steps":normalized,"inspect_after":inspect_after,"strict_chain":strict_chain,"label":"Running Reflex V4" if strict_chain else "Running Android steps"})
+    recipe=ui_skills.safe_recipe(package_id,normalized) if strict_chain and learn_skill and device["info"].get("android_skills_v10") else None
+    if recipe:
+        for step in normalized:step["learn_transition"]=True
+    started=time.monotonic()
+    result=await android_action(agent,"android_batch",{"package_id":package_id,"steps":normalized,"inspect_after":inspect_after,"strict_chain":strict_chain,"label":"Running Reflex V10" if strict_chain else "Running Android steps"})
+    if recipe and result.get("ok"):
+        result["learned_skill_id"]=await asyncio.to_thread(_train_skill,device["id"],package_id,recipe,result,(time.monotonic()-started)*1000)
     if device["info"].get("android_learning_v9"):
         result["learning_recorded"]=await asyncio.to_thread(_learn_outcomes,device["id"],package_id,result.get("results",[]))
     return result
 
 @mcp.tool()
-async def android_reflex_chain(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=True,auto_task:bool=True,compact:bool=True)->dict:
+async def android_reflex_chain(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=True,auto_task:bool=True,compact:bool=True,learn_skill:bool=True)->dict:
     """Preferred Android Reflex V4/V5: one call for a bounded 1–8-step explicitly authorized local plan. Supports click/type/wait/scroll/seek. click/type require expect (visible postcondition, not proof of external transaction); optional require_visible stops if prerequisite isn't verified, skip_if_visible skips an already satisfied step, abort_if_visible stops on unexpected state. Unknown conditions stop safely. Re-resolve stale nodes before dispatch, never repeat dispatched input. A scroll must report movement. Returns per-step and failed-step timing plus a compact final page report on 0.9 (compact=false retains the full tree). V5 selects safe coordinates before dispatch when native click is unsupported. No API/model, no screenshot, no background execution. With auto_task=true, owns a new task and closes it; refuses to take over an active task. Set auto_task=false only inside your own already active task. Existing ten-second command deadline applies."""
     device,error=android_device(agent)
     if error is not None: return error
@@ -680,7 +693,7 @@ async def android_reflex_chain(agent:str,package_id:str,steps:list[AndroidBatchS
         tid=opened["task_id"]
     result={"ok":False}
     try:
-        result=await android_batch(agent,package_id,steps,inspect_after,strict_chain=True)
+        result=await android_batch(agent,package_id,steps,inspect_after,strict_chain=True,learn_skill=learn_skill)
     finally:
         if tid:
             closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
@@ -688,6 +701,59 @@ async def android_reflex_chain(agent:str,package_id:str,steps:list[AndroidBatchS
     result["executor"]="reflex_v5_local" if device["info"].get("android_reflex_v5") else "reflex_v4_local"
     result["chain_total_ms"]=round((time.monotonic()-started)*1000,1)
     return compact_android_report(result) if compact else result
+
+def _train_skill(agent,pkg,recipe,result,elapsed):
+    with _remote.db() as c:
+        if not c.execute("SELECT 1 FROM task_sessions WHERE agent=? AND expires>?",(agent,time.time())).fetchone():return None
+        return ui_skills.train(c,agent,pkg,recipe,result,elapsed)
+
+def _skill_plan(agent,pkg,start,goal,start_selected,goal_selected,skill_id=""):
+    with _remote.db() as c:return ui_skills.plan(c,agent,pkg,start,goal,start_selected,goal_selected,skill_id)
+def _skill_entries(agent,pkg):
+    with _remote.db() as c:return ui_skills.entries(c,agent,pkg)
+
+@mcp.tool()
+async def android_skill_list(agent:str,package_id:str)->dict:
+    """List automatically learned verified navigation recipes for a specific app, with measured cost and success/failure history. Historical only."""
+    device,error=live_device(agent)
+    if error is not None:return error
+    if package_id not in ui_skills.SAFE:return {"ok":False,"error":"No automatic skill support for this package"}
+    return {"ok":True,"skills":await asyncio.to_thread(_skill_entries,device["id"],package_id)}
+
+@mcp.tool()
+async def android_skill_plan(agent:str,package_id:str,start:str,goal:str,start_selected:bool=False,goal_selected:bool=False)->dict:
+    """Predict a bounded route using verified skills, actual timings and decayed reliability. Start and goal are explicit known exact markers. Planning does not execute actions. Use $value goal only for a parameterized search-field skill."""
+    device,error=live_device(agent)
+    if error is not None:return error
+    if package_id not in ui_skills.SAFE or not 1<=len(start)<=100 or not 1<=len(goal)<=100:return {"ok":False,"error":"Invalid supported package or marker"}
+    return await asyncio.to_thread(_skill_plan,device["id"],package_id,start,goal,start_selected,goal_selected)
+
+@mcp.tool()
+async def android_skill_run(agent:str,package_id:str,start:str,goal:str,start_selected:bool=False,goal_selected:bool=False,skill_id:str="",value:str="",auto_task:bool=True,inspect_after:bool=True)->dict:
+    """Execute one explicitly user-authorized read/navigation goal using previously verified skills. Resolve a weighted route, validate initial state and each postcondition locally in one bounded Reflex call. No implicit click from fuzzy history, no retry after dispatch, no typed values stored. $value goal requires a new literal search parameter. Requires Android 0.14."""
+    device,error=live_device(agent)
+    if error is not None:return error
+    if not device["info"].get("android_skills_v10"):return {"ok":False,"error":"Install Android 0.14"}
+    if package_id not in ui_skills.SAFE or not 1<=len(start)<=100 or not 1<=len(goal)<=100 or (skill_id and not re.fullmatch(r"[a-f0-9]{24}",skill_id)) or len(value)>150:return {"ok":False,"error":"Invalid skill or parameter"}
+    plan=await asyncio.to_thread(_skill_plan,device["id"],package_id,start,goal,start_selected,goal_selected,skill_id)
+    if not plan.get("ok"):return plan
+    route=plan["route"]
+    count=sum(x["parameters"] for x in route)
+    if bool(value)!=bool(count):return {"ok":False,"error":"Supply a new value only for a parameterized skill"}
+    steps=[]
+    for edge in route:
+        for row in edge["steps"]:
+            row=dict(row)
+            if row.get("text")=="$value":row["text"]=value;row["expect"]=value
+            steps.append(AndroidBatchStep.model_validate(row))
+    t0=time.monotonic()
+    result=await android_reflex_chain(agent,package_id,steps,inspect_after,auto_task,True,True)
+    result["skill_route"]=[x["skill_id"] for x in route]
+    result["predicted_ms"]=plan["estimated_ms"]
+    result["skill_total_ms"]=round((time.monotonic()-t0)*1000,1)
+    if not result.get("ok"):
+        with _remote.db() as c:ui_skills.mark_failure(c,device["id"],package_id,route,result)
+    return result
 
 def workflow_table(db):
     db.execute("CREATE TABLE IF NOT EXISTS android_workflows (agent TEXT NOT NULL, name TEXT NOT NULL, package_id TEXT NOT NULL, steps TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(agent,name))")

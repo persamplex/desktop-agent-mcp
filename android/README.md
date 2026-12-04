@@ -64,3 +64,6 @@ Opt-in learning via `android_live_start(...,learn=true)`. Bounded structural tre
 
 ### 0.13.0 — Reflex V9 adaptive scan and outcome learning
 Chrome live scanning starts with a 180 ms budget, then expands bounded idle passes (up to 690 ms) and prioritizes WebView descendants. Partial flags remain explicit. V9 learning is automatic only inside an authorized live stream unless `learn=false`. Local generic-control score aggregates distinguish accepted, newly verified postconditions, already-present/uncertain postconditions, rejected native clicks and unverified outcomes. Optional live `expect`/`expect_selected` checks before and after the action. Reflex click results also supply outcome evidence while the same app is learning. No scores bypass live validation; no automatic clicking from fuzzy candidates. No arbitrary screen text, notification contents or typed values in long-lived learning memory.
+
+### 0.14.0 — Reflex V10
+Selected-state guards and newly observed postcondition evidence for bounded Reflex plans. No replay from historical selectors alone. Automatic skill training is limited to verified benign navigation controls on supported apps; typed search parameters are not retained.

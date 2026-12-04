@@ -1,4 +1,4 @@
-import json,time,sqlite3,secrets,socket,re
+import json,time,sqlite3,secrets,socket,re,os
 import ui_atlas
 from contextlib import contextmanager
 TIMEOUT=10
@@ -16,6 +16,8 @@ def wake(agent):
 def db():
     conn=sqlite3.connect('/dev/shm/desktop-hub-actions.sqlite3',timeout=1,isolation_level=None)
     try:
+        conn.execute('ATTACH DATABASE ? AS learning',(os.getenv('HUB_LEARNING_DB','/data/ui-learning.sqlite3'),))
+        conn.execute('PRAGMA learning.secure_delete=ON')
         conn.execute('PRAGMA secure_delete=ON')
         conn.execute('BEGIN IMMEDIATE')
         conn.execute('CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, agent TEXT, created REAL, state TEXT, operation TEXT, args TEXT, result TEXT)')
