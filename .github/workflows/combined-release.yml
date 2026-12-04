@@ -1,0 +1,47 @@
+name: Combined release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/combined-release.yml']
+  workflow_run:
+    workflows: ['Windows release', 'Android release']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: combined-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Collect verified platform releases and publish together
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > releases.json
+          win=$(jq -r '[.[][] | select(.draft == false and .prerelease == false and (.tag_name | startswith("windows-v")) and any(.assets[]; .name == "DesktopAgentHub.exe"))] | sort_by(.published_at) | last | .tag_name // empty' releases.json)
+          android=$(jq -r '[.[][] | select(.draft == false and .prerelease == false and (.tag_name | startswith("android-v")) and any(.assets[]; .name == "DesktopAgentHub-Android.apk"))] | sort_by(.published_at) | last | .tag_name // empty' releases.json)
+          if [[ -z "$win" || -z "$android" ]]; then
+            echo "Both platform releases are required."
+            exit 0
+          fi
+          mkdir windows android combined
+          gh release download "$win" -p DesktopAgentHub.exe -p SHA256SUMS.txt -D windows
+          gh release download "$android" -p DesktopAgentHub-Android.apk -p SHA256SUMS.txt -D android
+          (cd windows && sha256sum --check SHA256SUMS.txt)
+          (cd android && sha256sum --check SHA256SUMS.txt)
+          cp windows/DesktopAgentHub.exe android/DesktopAgentHub-Android.apk combined/
+          (cd combined && sha256sum DesktopAgentHub.exe DesktopAgentHub-Android.apk > SHA256SUMS.txt)
+          tag="combined-${win#windows-v}-android-${android#android-v}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --latest
+          else
+            gh release create "$tag" combined/* --target "$GITHUB_SHA" --latest --title "Desktop Agent Hub | Windows + Android" --notes "Windows: $win. Android: $android. Both platform checksums verified."
+          fi
