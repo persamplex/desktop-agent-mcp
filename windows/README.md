@@ -1,4 +1,4 @@
-# Windows client (v0.21)
+# Windows client (v0.22)
 
 Run from source on Windows with Python 3.13:
 
