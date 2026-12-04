@@ -6,7 +6,7 @@ A self-hosted desktop-control hub for explicitly enrolled, locally authorized de
 
 - [windows](windows/) — Windows client, packaging scripts and tests (v0.20).
 - [server-side](server-side/) — Dockerized WebSocket hub and MCP supervisor (v0.14).
-- [android](android/) — reserved for the future Android client.
+- [android](android/) — Android client (0.3), with accessibility control and an optional floating island.
 
 ## Quick start
 

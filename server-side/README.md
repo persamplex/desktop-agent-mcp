@@ -23,7 +23,7 @@ The server comprises the WebSocket hub (server.py), MCP tools (supervisor.py), t
 
 ## Terminal administration
 
-The supervisor now exposes 25 tools, including:
+The Windows tool set includes:
 
 - `agent_terminal(agent, shell='cmd')`: opens a visible CMD or PowerShell terminal.
 - `agent_command(agent, command, cwd='')`: runs one CMD command line and returns stdout, stderr, exit code, duration and timeout status.
@@ -31,3 +31,26 @@ The supervisor now exposes 25 tools, including:
 Both require a v0.20 or newer Windows client and a separate, explicitly granted Full CMD access permission. There is no command-name allowlist; normal CMD syntax is supported. This grants substantial control over the logged-in Windows account and must only be available to trusted administrators via the private, authenticated MCP gateway. Do not expose the supervisor publicly. The command deadline is ten seconds and output is bounded. Interactive input and automatic privilege elevation are not supported. An interrupted or timed-out command may have changed the device; inspect before retrying.
 
 Example: `agent_command(agent="my-device", command="ping google.com -n 4")`.
+
+## Android tools and MCPJungle
+
+Call `agents_list` to select the enrolled device. It reports the tool namespace and control readiness. Keep using `agent_*` for Windows. For Android, use `android_status` for connectivity and permission diagnostics, then choose from these tools.
+
+| Request | Android tool |
+| --- | --- |
+| Find and launch an installed app | `android_list_apps`, `android_open_app` |
+| Observe the current app | `android_screen_info`, `android_snapshot`, `android_screenshot` |
+| Find labels without transferring a full UI tree | `android_find_elements` |
+| Interact with an element or observed screen point | `android_click_element`, `android_type_text`, `android_tap` |
+
+App listing and launching require Android client 0.2 or newer. Filtered element search and the faster polling interval require client 0.3. On 0.2, use `android_snapshot` to obtain element refs. A successful `android_open_app` response confirms that Android observed the selected package in the foreground.
+
+Register the private Supervisor endpoint using the MCPJungle registry on the same host. Set the registry URL to match your installation. For an existing registration, keep its name and endpoint, and refresh its tool list after updating Supervisor. Use `--force` when you intend to replace that existing registration.
+
+```sh
+mcpjungle --registry http://127.0.0.1:8080 register \
+  --name desktop-supervisor \
+  --url http://127.0.0.1:18767/mcp
+mcpjungle --registry http://127.0.0.1:8080 invoke desktop-supervisor__android_status \
+  --input '{"agent":"mobile"}'
+```

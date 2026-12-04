@@ -40,14 +40,24 @@ async def agent(ws:WebSocket):
         if aid in active: raise ValueError('duplicate active connection')
         active[aid]={'token':token,'name':row[0],'last_seen':time.time(),'info':{}}
         await ws.send_text(channel.seal({'type':'ready'}))
+        last_presence = float("-inf")
+        previous_info = None
         while True:
             msg=channel.open(await asyncio.wait_for(ws.receive_text(),35))
-            with database() as db: valid=db.execute('SELECT 1 FROM agents WHERE id=? AND revoked=0',(aid,)).fetchone()
-            if not valid: break
-            if msg.get('type')!='heartbeat': raise ValueError('unexpected message')
-            active[aid]['last_seen']=time.time()
-            active[aid]['info']=msg.get('info',{})
-            with database() as db: db.execute('INSERT OR REPLACE INTO presence VALUES(?,?,?)',(aid,time.time(),json.dumps(active[aid]['info'])))
+            if msg.get("type")!="heartbeat": raise ValueError("unexpected message")
+            now=time.time()
+            now_mono=time.monotonic()
+            info=msg.get("info",{})
+            with database() as db:
+                if not db.execute("SELECT 1 FROM agents WHERE id=? AND revoked=0",(aid,)).fetchone():
+                    break
+                # Publish permission changes immediately and coalesce identical fast heartbeats.
+                if info!=previous_info or now_mono-last_presence>=1:
+                    db.execute("INSERT OR REPLACE INTO presence VALUES(?,?,?)",(aid,now,json.dumps(info)))
+                    last_presence=now_mono
+                    previous_info=info
+            active[aid]["last_seen"]=now
+            active[aid]["info"]=info
             reply={'type':'ack','sent':msg.get('sent')}
             if active[aid]['info'].get('preview_supported'):
                 with database() as db:

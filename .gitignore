@@ -10,3 +10,8 @@ __pycache__/
 *.spec
 build/
 dist/
+
+.gradle/
+local.properties
+*.jks
+*.p12
