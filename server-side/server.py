@@ -1,4 +1,4 @@
-import asyncio, json, os, sqlite3, secrets, time, argparse, hmac, re
+import asyncio, json, os, sqlite3, secrets, time, argparse, hmac, re, socket
 from contextlib import contextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 import remote_actions
@@ -20,6 +20,39 @@ app=FastAPI(title='Desktop Agent Hub')
 def reset_presence():
     with database() as db: db.execute('DELETE FROM presence')
 active={}
+wake_socket=None
+@app.on_event('startup')
+async def start_dispatch_wake():
+    global wake_socket
+    try:
+        try: os.unlink(remote_actions.WAKE_PATH)
+        except FileNotFoundError: pass
+        sock=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)
+        sock.setblocking(False)
+        sock.bind(remote_actions.WAKE_PATH)
+        os.chmod(remote_actions.WAKE_PATH,0o600)
+        wake_socket=sock
+        loop=asyncio.get_running_loop()
+        def receive():
+            while True:
+                try: aid=sock.recv(256).decode('ascii')
+                except BlockingIOError: break
+                except (OSError,UnicodeError): continue
+                entry=active.get(aid)
+                if entry: entry['wake'].set()
+        loop.add_reader(sock.fileno(),receive)
+    except OSError:
+        if wake_socket: wake_socket.close()
+        wake_socket=None
+@app.on_event('shutdown')
+async def stop_dispatch_wake():
+    global wake_socket
+    if wake_socket:
+        asyncio.get_running_loop().remove_reader(wake_socket.fileno())
+        wake_socket.close()
+        wake_socket=None
+        try: os.unlink(remote_actions.WAKE_PATH)
+        except FileNotFoundError: pass
 @app.get('/health')
 def health(): return {'ok':True,'online':len(active)}
 @app.websocket('/agent')
@@ -38,7 +71,7 @@ async def agent(ws:WebSocket):
         if not hmac.compare_digest(auth['proof'],mac(key,b'client',t)): raise ValueError('bad proof')
         channel=Channel(key,t,False)
         if aid in active: raise ValueError('duplicate active connection')
-        active[aid]={'token':token,'name':row[0],'last_seen':time.time(),'info':{}}
+        active[aid]={'token':token,'name':row[0],'last_seen':time.time(),'info':{},'wake':asyncio.Event()}
         await ws.send_text(channel.seal({'type':'ready'}))
         last_presence = float("-inf")
         previous_info = None
@@ -58,6 +91,8 @@ async def agent(ws:WebSocket):
                     previous_info=info
             active[aid]["last_seen"]=now
             active[aid]["info"]=info
+            event=active[aid]['wake']
+            event.clear()
             reply={'type':'ack','sent':msg.get('sent')}
             if active[aid]['info'].get('preview_supported'):
                 with database() as db:
@@ -72,6 +107,21 @@ async def agent(ws:WebSocket):
                         reply['preview_job']=job[0]
                         reply['activity']={'kind':job[1],'text':job[2],'remaining_ms':max(0,int((job[3]+COMMAND_TIMEOUT-now)*1000))}
             if msg.get("info",{}).get("remote_supported"): remote_actions.heartbeat(aid,msg,reply)
+            # Keep one authenticated heartbeat reply pending until a local
+            # enqueue signal wakes it. Old clients retain their original protocol.
+            fast=bool(wake_socket and info.get('android_fast_dispatch') and info.get('remote_enabled'))
+            if fast:
+                reply['fast_dispatch']=True
+                if not reply.get('remote_job') and not reply.get('preview_job') and not reply.get('activity'):
+                    start=time.monotonic()
+                    try: await asyncio.wait_for(event.wait(),.9)
+                    except asyncio.TimeoutError: pass
+                    reply['server_wait_ms']=int((time.monotonic()-start)*1000)
+                    with database() as db:
+                        if not db.execute("SELECT 1 FROM agents WHERE id=? AND revoked=0",(aid,)).fetchone(): break
+                    if event.is_set():
+                        reply.pop('task_session',None)
+                        remote_actions.heartbeat(aid,{'info':info},reply)
             await asyncio.wait_for(ws.send_text(channel.seal(reply)),3)
     except (Exception, WebSocketDisconnect):
         pass

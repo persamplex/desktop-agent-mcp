@@ -61,3 +61,7 @@ mcpjungle --registry http://127.0.0.1:8080 invoke desktop-supervisor__android_st
 For Android and Windows, call agent_task_start before running control commands. Save the returned task_id and call agent_task_end when done, including on failure or cancellation. Accepted commands renew the 120-second lease. Device status and animation previews are available outside a task.
 
 Prefer android_observe on Android 0.4 or newer. It attempts standard accessibility observation, retries with a wider scan that can match resource IDs, and then returns an MCP image if no usable elements are found. Pass screenshot_fallback=false for accessibility-only results. A protected or changed foreground window prevents automatic capture. Inspect any returned image before choosing a tap coordinate.
+
+### Android 0.5 fast path
+
+The hub negotiates an event-driven pending WebSocket reply with Android 0.5. Enqueue wakes the connection through a local Unix datagram; if notification is unavailable, the next bounded heartbeat handles the request. Older clients are unchanged. `android_batch` runs up to five exact-label steps on the phone and `android_snapshot` supports optional revision-based subtree patches. Keep the existing task session and foreground/permission guards.

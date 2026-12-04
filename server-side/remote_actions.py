@@ -1,6 +1,16 @@
-import json,time,sqlite3,secrets
+import json,time,sqlite3,secrets,socket
 from contextlib import contextmanager
 TIMEOUT=10
+WAKE_PATH='/dev/shm/desktop-hub-wake.sock'
+def wake(agent):
+    # The supervisor and hub share the container IPC filesystem. Failure to
+    # notify is harmless: the normal heartbeat remains a bounded fallback.
+    try:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sock:
+            sock.setblocking(False)
+            sock.sendto(agent.encode('ascii'),WAKE_PATH)
+    except (OSError,UnicodeError):
+        pass
 @contextmanager
 def db():
     conn=sqlite3.connect('/dev/shm/desktop-hub-actions.sqlite3',timeout=1,isolation_level=None)
@@ -110,6 +120,7 @@ def enqueue(agent,op,args,*,require_task=False):
         if require_task: renew_required_task(c,agent)
         jid=secrets.token_hex(12)
         c.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?,?)',(jid,agent,time.time(),'queued',op,json.dumps(args),None))
+    wake(agent)
     return jid
 def enqueue_batch(agent,steps,*,require_task=False):
     with db() as c:
@@ -118,6 +129,7 @@ def enqueue_batch(agent,steps,*,require_task=False):
         if require_task: renew_required_task(c,agent)
         bid=secrets.token_hex(12)
         c.execute("INSERT INTO batches(id,agent,created,state,steps,idx,attempt,results,inflight) VALUES(?,?,?,'running',?,0,0,'[]',NULL)",(bid,agent,time.time(),json.dumps(steps)))
+    wake(agent)
     return bid
 def clean_result(result):
     if not isinstance(result,dict): return {'ok':False,'error':'Invalid client result'}

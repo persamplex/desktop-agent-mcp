@@ -26,3 +26,7 @@ Call agent_task_start before using control tools and agent_task_end afterward. T
 ## Android 0.4.3
 
 Deeper time-bounded accessibility scans for Chrome, compact trees that omit off-screen leaves, local label/resource-ID lookup (including Persian character normalization), and a bounded post-action settling period. Coordinate taps return a fresh inspection as well. A label miss no longer automatically triggers a screenshot; request a screenshot explicitly when needed. These are accessibility improvements, not direct access to Chrome's DOM.
+
+## Android 0.5.0
+
+Event-driven command wake-up when paired with the updated hub, with automatic fallback to the previous heartbeat protocol. The new `android_batch` accepts up to five exact-label steps on the observed app, optionally checks an expected label, stops on ambiguity or failure, and never retries a dispatched click. `android_snapshot` supports a short-lived, event-invalidated cache and optional `since_revision` subtree replacements. If the baseline is unavailable, the window changes, or the tree is truncated, it returns a complete fresh tree instead. No extra permissions, root, or Chrome debugging are required.

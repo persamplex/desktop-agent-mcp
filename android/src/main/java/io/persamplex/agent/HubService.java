@@ -283,7 +283,8 @@ public final class HubService extends Service {
                         "preview_supported",true,"remote_supported",true,"remote_enabled",blocker.isEmpty(),"control_blocker",blocker,
                         "native_supported",PhoneAccess.current!=null,"file_supported",false,"file_enabled",false,
                         "terminal_supported",false,"terminal_enabled",false,"client_version","android-"+BuildConfig.VERSION_NAME,
-                        "android_app_tools",true,"android_find_elements",true,"android_observe",true,"task_state_supported",true,"overlay_visible",island!=null,
+                        "android_app_tools",true,"android_find_elements",true,"android_observe",true,
+                        "android_fast_dispatch",true,"android_batch",true,"android_ui_cache",true,"task_state_supported",true,"overlay_visible",island!=null,
                         "battery_exempt",getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
                     JSONObject beat=object("type","heartbeat","sent",sent,"info",info);
                     if (preview!=null) beat.put("preview_ack",preview);
@@ -291,7 +292,8 @@ public final class HubService extends Service {
                     live.send(wire.seal(beat));
                     JSONObject ack = wire.open(next(messages));
                     if (!"ack".equals(ack.getString("type")) || ack.getLong("sent")!=sent) throw new SecurityException();
-                    long ping=SystemClock.elapsedRealtime()-sent;
+                    boolean fastDispatch=ack.optBoolean("fast_dispatch",false);
+                    long ping=Math.max(0,SystemClock.elapsedRealtime()-sent-ack.optLong("server_wait_ms",0));
                     connected(ping);
                     JSONObject taskState = ack.optJSONObject("task_session");
                     ui.post(() -> updateTask(taskState,ping));
@@ -319,7 +321,7 @@ public final class HubService extends Service {
                             result=object("id",job.getString("id"),"result",response);
                         }
                     }
-                    if (preview==null && result==null) {
+                    if (preview==null && result==null && !fastDispatch) {
                         long interval=blocker.isEmpty()?CONTROL_HEARTBEAT_MS:IDLE_HEARTBEAT_MS;
                         Thread.sleep(Math.max(0,interval-(SystemClock.elapsedRealtime()-sent)));
                     }

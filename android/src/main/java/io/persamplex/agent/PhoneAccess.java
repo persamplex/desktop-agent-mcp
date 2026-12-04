@@ -27,11 +27,29 @@ public final class PhoneAccess extends AccessibilityService {
     }
     @Override protected void onServiceConnected() { current=this; }
     private long lastUiChange;
+    private long uiRevision;
+    private long cachedUiRevision=-1, cachedAt;
+    private boolean cacheValid;
+    private JSONObject cachedData;
+    private HubService cachedSession;
+    private Map<String,String> cachedRefKeys=new HashMap<>();
+    private Map<String,String> reusableRefs=Collections.emptyMap();
+    private void invalidateRefs() { refs.clear(); cacheValid=false; }
+    private String refKey(List<Integer> path,String signature) { return path.toString()+"|"+signature; }
+    private String reference(String window,AccessibilityNodeInfo node,List<Integer> path) {
+        String sig=signature(node);
+        String ref=reusableRefs.get(refKey(path,sig));
+        if (ref==null) ref="a"+UUID.randomUUID().toString().replace("-","");
+        refs.put(ref,new Target(window,sig,path));
+        return ref;
+    }
     private String lastUiPackage="";
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event==null || event.getPackageName()==null) return;
         lastUiPackage=event.getPackageName().toString();
         lastUiChange=SystemClock.elapsedRealtime();
+        if (!lastUiPackage.equals(getPackageName()) ||
+            event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED) uiRevision++;
     }
     @Override public void onInterrupt() {}
     @Override public boolean onUnbind(Intent intent) {
@@ -86,7 +104,8 @@ public final class PhoneAccess extends AccessibilityService {
         return node.isPassword() || (Build.VERSION.SDK_INT>=34 && node.isAccessibilityDataSensitive());
     }
     private String signature(AccessibilityNodeInfo node) {
-        return node.getClassName()+"|"+node.getViewIdResourceName()+"|"+cap(node.getText(),200)+"|"+cap(node.getContentDescription(),200);
+        Rect b=new Rect(); node.getBoundsInScreen(b);
+        return node.getClassName()+"|"+node.getViewIdResourceName()+"|"+cap(node.getText(),240)+"|"+cap(node.getContentDescription(),240)+"|"+b.toShortString()+"|"+node.isEnabled();
     }
     private String label(AccessibilityNodeInfo node) {
         String name=cap(node.getText(),node.isEditable()?1000:240);
@@ -160,28 +179,83 @@ public final class PhoneAccess extends AccessibilityService {
             "bounds",response("x",bounds.left,"y",bounds.top,"width",bounds.width(),"height",bounds.height()));
         try {
             if (action) {
-                String ref="a"+UUID.randomUUID().toString().replace("-","");
-                refs.put(ref,new Target(window,signature(node),path));
-                data.put("ref_id",ref);
+                data.put("ref_id",reference(window,node,path));
             }
             if (children.length()>0) data.put("children",children);
         } catch (JSONException failure) { throw new IllegalStateException(failure); }
         return data;
     }
     private JSONObject snapshot(HubService session,AccessibilityNodeInfo root) {
-        refs.clear();
+        return snapshot(session,root,"");
+    }
+    private JSONObject snapshot(HubService session,AccessibilityNodeInfo root,String since) {
+        long now=SystemClock.elapsedRealtime();
+        String id=window(root);
+        boolean same=cachedData!=null && cachedSession==session && id.equals(cachedData.optString("window_id"));
+        JSONObject previous=same?cachedData:null;
+        String oldRevision=previous==null?"":previous.optString("revision");
+        boolean safe=!hasSensitiveFocus(root);
+        if (same && safe && cacheValid && cachedUiRevision==uiRevision && now-cachedAt<=1500) {
+            if (oldRevision.equals(since)) return response("ok",true,"data",response(
+                "window_id",id,"app",foreground(root),"revision",oldRevision,"unchanged",true,"cache_hit",true));
+            JSONObject data;
+            try { data=new JSONObject(cachedData.toString()); data.put("cache_hit",true); }
+            catch (JSONException failure) { throw new IllegalStateException(failure); }
+            return response("ok",true,"data",data);
+        }
+        invalidateRefs();
         snapshotSession=session;
+        reusableRefs=same && safe?cachedRefKeys:Collections.emptyMap();
         boolean chrome=foreground(root).startsWith("com.android.chrome");
-        ScanBudget budget=new ScanBudget(SystemClock.elapsedRealtime()+(chrome?1000:700),chrome?850:450);
-        JSONObject rootData=tree(root,window(root),new ArrayList<>(),budget);
-        return response("ok",true,"data",response("window_id",window(root),"app",foreground(root),
-            "tree",rootData==null?new JSONObject():rootData,"truncated",budget.truncated,"nodes_scanned",budget.visited));
+        ScanBudget budget=new ScanBudget(now+(chrome?1000:700),chrome?850:450);
+        JSONObject rootData;
+        try { rootData=tree(root,id,new ArrayList<>(),budget); }
+        finally { reusableRefs=Collections.emptyMap(); }
+        String revision=UUID.randomUUID().toString();
+        JSONObject data=response("window_id",id,"app",foreground(root),"revision",revision,
+            "tree",rootData==null?new JSONObject():rootData,"truncated",budget.truncated,"nodes_scanned",budget.visited,"cache_hit",false);
+        cachedData=data; cachedSession=session; cachedUiRevision=uiRevision;
+        cachedAt=SystemClock.elapsedRealtime(); cacheValid=safe && !budget.truncated;
+        cachedRefKeys=new HashMap<>();
+        if (safe) for (Map.Entry<String,Target> entry:refs.entrySet()) {
+            Target target=entry.getValue();
+            cachedRefKeys.put(refKey(target.path,target.signature),entry.getKey());
+        }
+        if (safe && previous!=null && !since.isEmpty() && since.equals(oldRevision)
+            && !previous.optBoolean("truncated") && !budget.truncated) {
+            JSONArray patches=new JSONArray();
+            diffTree(previous.optJSONObject("tree"),data.optJSONObject("tree"),new ArrayList<>(),patches);
+            if (patches.length()<=80 && patches.toString().length()<data.toString().length()*0.8) {
+                return response("ok",true,"data",response("window_id",id,"app",foreground(root),
+                    "revision",revision,"base_revision",oldRevision,"patches",patches,
+                    "unchanged",patches.length()==0,"truncated",false,"nodes_scanned",budget.visited,"cache_hit",false));
+            }
+        }
+        return response("ok",true,"data",data);
+    }
+    private void diffTree(JSONObject before,JSONObject after,List<Integer> path,JSONArray patches) {
+        if (patches.length()>80 || before==null || after==null) return;
+        JSONArray a=before.optJSONArray("children"),b=after.optJSONArray("children");
+        int na=a==null?0:a.length(),nb=b==null?0:b.length();
+        boolean same=na==nb;
+        for (String key:new String[]{"role","name","states","visible","bounds","ref_id"}) {
+            if (!Objects.equals(String.valueOf(before.opt(key)),String.valueOf(after.opt(key)))) { same=false; break; }
+        }
+        if (!same) {
+            patches.put(response("path",new JSONArray(path),"replace",after));
+            return;
+        }
+        for (int i=0;i<na && patches.length()<=80;i++) {
+            path.add(i);
+            diffTree(a.optJSONObject(i),b.optJSONObject(i),path,patches);
+            path.remove(path.size()-1);
+        }
     }
     private JSONObject findElements(HubService session,AccessibilityNodeInfo root,String query,int limit) {
         String term=normalized(query);
         if (term.isEmpty() || term.length()>100 || limit<1 || limit>30)
             return failure("INVALID_ARGUMENT","Use a label containing 1–100 characters and a limit of 1–30.");
-        refs.clear();
+        invalidateRefs();
         snapshotSession=session;
         JSONArray elements=new JSONArray();
         int[] visited={0};
@@ -307,7 +381,7 @@ public final class PhoneAccess extends AccessibilityService {
                     result.complete(failure("FOREGROUND_CHANGED","Foreground app changed before observation could finish."));
                     return;
                 }
-                refs.clear();
+                invalidateRefs();
                 snapshotSession=session;
                 JSONArray matches=new JSONArray();
                 long searchUntil=Math.min(expires-700,SystemClock.elapsedRealtime()+1100);
@@ -409,7 +483,7 @@ public final class PhoneAccess extends AccessibilityService {
                 default:
                     success=node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             }
-            refs.clear();
+            invalidateRefs();
             if (!success) return error("Android rejected the element action");
             return response("ok",true,"action",response("ok",true));
         } finally { if (node!=null) node.recycle(); }
@@ -469,6 +543,9 @@ public final class PhoneAccess extends AccessibilityService {
             case "android_observe":
                 observe(session,args,result,expires);
                 return;
+            case "android_batch":
+                startBatch(session,args,result,expires);
+                return;
             default:
                 break;
         }
@@ -491,7 +568,7 @@ public final class PhoneAccess extends AccessibilityService {
                 case "native_snapshot":
                     String app=args.optString("app");
                     result.complete(app.isEmpty() || foreground(root).equalsIgnoreCase(app)
-                        ? snapshot(session,root) : error("Requested app is not in the foreground")); break;
+                        ? snapshot(session,root,args.optString("since_revision")) : error("Requested app is not in the foreground")); break;
                 case "native_click":
                 case "native_type":
                 case "native_focus":
@@ -510,7 +587,7 @@ public final class PhoneAccess extends AccessibilityService {
                         result.complete(focus!=null && setText(focus,args.optString("text"))
                             ? response("ok",true,"foreground",foreground(root)) : error("Focus an editable field first"));
                     } finally { if (focus!=null) focus.recycle(); }
-                    refs.clear();
+                    invalidateRefs();
                     break;
                 case "mouse":
                     tap(session,root,args,result,expires); break;
@@ -530,7 +607,7 @@ public final class PhoneAccess extends AccessibilityService {
         if (!bounds.contains(x,y)) { result.complete(error("Tap is outside the foreground app")); return; }
         String packageId=foreground(root);
         Path path=new Path(); path.moveTo(x,y);
-        refs.clear();
+        invalidateRefs();
         boolean accepted=dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path,0,45)).build(),
             new GestureResultCallback() {
                 @Override public void onCompleted(GestureDescription gesture) {
@@ -540,6 +617,153 @@ public final class PhoneAccess extends AccessibilityService {
             },main);
         if (!accepted) result.complete(error("Android refused the tap"));
     }
+    // Execute a short, explicit sequence entirely on the Android UI thread.
+    // Every mutation resolves its exact label again against the current safe app.
+    private void startBatch(HubService session,JSONObject args,CompletableFuture<JSONObject> result,long expires) {
+        JSONArray steps=args.optJSONArray("steps");
+        String pkg=args.optString("package_id");
+        if (steps==null || steps.length()<1 || steps.length()>5 || !validPackage(pkg) || protectedPackage(pkg)) {
+            result.complete(failure("INVALID_ARGUMENT","Use 1–5 steps and an observed, non-protected package."));
+            return;
+        }
+        for (int i=0;i<steps.length();i++) {
+            JSONObject step=steps.optJSONObject(i);
+            if (step==null) { result.complete(error("Invalid batch step")); return; }
+            String op=step.optString("op"),label=step.optString("label"),value=step.optString("text"),expect=step.optString("expect");
+            if (!(op.equals("click") || op.equals("type") || op.equals("wait")) ||
+                label.trim().isEmpty() || label.length()>150 || expect.length()>150 ||
+                (op.equals("type") && (value.isEmpty() || value.length()>500))) {
+                result.complete(failure("INVALID_ARGUMENT","Invalid batch step "+(i+1))); return;
+            }
+        }
+        runBatchStep(session,pkg,steps,0,new JSONArray(),args.optBoolean("inspect_after",true),result,expires);
+    }
+    private List<AccessibilityNodeInfo> exactNodes(AccessibilityNodeInfo root,String wanted,String op) {
+        String term=normalized(wanted);
+        List<AccessibilityNodeInfo> found=new ArrayList<>();
+        List<AccessibilityNodeInfo> candidates=root.findAccessibilityNodeInfosByText(wanted);
+        if (candidates!=null) for (AccessibilityNodeInfo node:candidates) {
+            if (node==null) continue;
+            boolean usable=false;
+            try {
+                Rect b=new Rect(); node.getBoundsInScreen(b);
+                usable=node.getWindowId()==root.getWindowId() && !sensitive(node) &&
+                    node.isVisibleToUser() && node.isEnabled() && !b.isEmpty() &&
+                    normalized(label(node)).equals(term) &&
+                    (!op.equals("click") || clickable(node)) && (!op.equals("type") || node.isEditable());
+                if (usable) {
+                    for (AccessibilityNodeInfo prior:found) if (prior.equals(node)) { usable=false; break; }
+                }
+                if (usable) found.add(node);
+            } finally { if (!usable) node.recycle(); }
+        }
+        return found;
+    }
+    private void recycleNodes(List<AccessibilityNodeInfo> nodes) {
+        for (AccessibilityNodeInfo node:nodes) node.recycle();
+    }
+    private void finishBatch(HubService session,String pkg,JSONArray results,boolean inspect,
+                             CompletableFuture<JSONObject> result,boolean ok,String reason) {
+        JSONObject out=response("ok",ok,"completed_steps",results.length(),"results",results);
+        try {
+            if (!ok) out.put("error",reason);
+            if (inspect && session.authorized() && current==this) {
+                AccessibilityNodeInfo root=observationRoot();
+                try {
+                    if (root!=null && !protectedWindow(root) && pkg.equals(foreground(root)))
+                        out.put("inspection",snapshot(session,root));
+                } finally { if (root!=null) root.recycle(); }
+            }
+        } catch (Exception ignored) {}
+        result.complete(out);
+    }
+    private void runBatchStep(HubService session,String pkg,JSONArray steps,int i,JSONArray results,
+                              boolean inspect,CompletableFuture<JSONObject> result,long expires) {
+        if (result.isDone()) return;
+        if (!session.authorized() || current!=this || SystemClock.elapsedRealtime()>=expires-1100) {
+            finishBatch(session,pkg,results,false,result,false,"Permission changed or batch deadline reached"); return;
+        }
+        if (i>=steps.length()) { finishBatch(session,pkg,results,inspect,result,true,""); return; }
+        long until=Math.min(expires-1200,SystemClock.elapsedRealtime()+1000);
+        attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until);
+    }
+    private void attemptBatchStep(HubService session,String pkg,JSONArray steps,int i,JSONArray results,
+                                  boolean inspect,CompletableFuture<JSONObject> result,long expires,long until) {
+        if (result.isDone()) return;
+        if (!session.authorized() || current!=this || SystemClock.elapsedRealtime()>=expires-1100) {
+            finishBatch(session,pkg,results,false,result,false,"Permission changed or batch deadline reached"); return;
+        }
+        JSONObject step=steps.optJSONObject(i);
+        String op=step.optString("op"),wanted=step.optString("label"),expect=step.optString("expect");
+        AccessibilityNodeInfo root=observationRoot();
+        if (root==null) { finishBatch(session,pkg,results,false,result,false,"No foreground window"); return; }
+        boolean found=false,accepted=false,ambiguous=false;
+        try {
+            if (protectedWindow(root) || !pkg.equals(foreground(root)) || hasSensitiveFocus(root)) {
+                finishBatch(session,pkg,results,false,result,false,"Foreground changed or protected input is focused"); return;
+            }
+            List<AccessibilityNodeInfo> nodes=exactNodes(root,wanted,op);
+            try {
+                found=!nodes.isEmpty();
+                ambiguous=nodes.size()>1 && !op.equals("wait");
+                if (op.equals("wait")) accepted=found;
+                else if (nodes.size()==1) {
+                    AccessibilityNodeInfo node=nodes.get(0);
+                    if (node.refresh() && !sensitive(node) && node.isVisibleToUser() && node.isEnabled()
+                        && node.getWindowId()==root.getWindowId() && normalized(label(node)).equals(normalized(wanted))
+                        && session.authorized() && SystemClock.elapsedRealtime()<expires-1100) {
+                        accepted=op.equals("click")?node.performAction(AccessibilityNodeInfo.ACTION_CLICK):setText(node,step.optString("text"));
+                        invalidateRefs();
+                    }
+                }
+            } finally { recycleNodes(nodes); }
+        } catch (RuntimeException failure) {
+            finishBatch(session,pkg,results,false,result,false,"Accessibility search or action failed"); return;
+        } finally { root.recycle(); }
+        if (ambiguous) { finishBatch(session,pkg,results,false,result,false,"Ambiguous exact label at step "+(i+1)); return; }
+        if (!found && SystemClock.elapsedRealtime()<until) {
+            main.postDelayed(() -> attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until),100); return;
+        }
+        if (!accepted) {
+            finishBatch(session,pkg,results,inspect,result,false,found?"Action rejected; not retried":"Exact label not found at step "+(i+1)); return;
+        }
+        JSONObject row=response("step",i+1,"op",op,"label",wanted,"action_accepted",true,"verified",op.equals("wait"));
+        if (!expect.isEmpty()) {
+            long verifyUntil=Math.min(expires-1200,SystemClock.elapsedRealtime()+1200);
+            main.postDelayed(() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,verifyUntil),180);
+        } else {
+            results.put(row);
+            main.postDelayed(() -> runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires),op.equals("wait")?0:180);
+        }
+    }
+    private void verifyBatchStep(HubService session,String pkg,JSONArray steps,int i,JSONArray results,JSONObject row,
+                                 String expect,boolean inspect,CompletableFuture<JSONObject> result,long expires,long until) {
+        if (result.isDone()) return;
+        if (!session.authorized() || current!=this || SystemClock.elapsedRealtime()>=expires-1100) {
+            results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; verification interrupted"); return;
+        }
+        AccessibilityNodeInfo root=observationRoot();
+        boolean verified=false;
+        try {
+            if (root==null || protectedWindow(root) || !pkg.equals(foreground(root)) || hasSensitiveFocus(root)) {
+                results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; foreground changed"); return;
+            }
+            List<AccessibilityNodeInfo> nodes=exactNodes(root,expect,"wait");
+            try { verified=!nodes.isEmpty(); } finally { recycleNodes(nodes); }
+        } catch (RuntimeException failure) {
+            results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; verification failed"); return;
+        } finally { if (root!=null) root.recycle(); }
+        if (verified) {
+            try { row.put("verified",true); } catch (JSONException ignored) {}
+            results.put(row);
+            runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires);
+        } else if (SystemClock.elapsedRealtime()<until) {
+            main.postDelayed(() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,until),100);
+        } else {
+            results.put(row); finishBatch(session,pkg,results,inspect,result,false,"Action accepted but expected label did not appear; not retried");
+        }
+    }
+
     private boolean validPackage(String name) {
         return name.length() <= 255 && name.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
     }
@@ -597,7 +821,7 @@ public final class PhoneAccess extends AccessibilityService {
         try {
             // AccessibilityService can launch activities while the agent UI and overlay are hidden.
             startActivity(launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            refs.clear();
+            invalidateRefs();
             long verifyUntil=Math.min(expires-120,SystemClock.elapsedRealtime()+2700);
             verifyOpened(session,packageId,result,verifyUntil);
         } catch (android.content.ActivityNotFoundException | SecurityException denied) {
@@ -641,7 +865,7 @@ public final class PhoneAccess extends AccessibilityService {
         try {
             if (intent==null) return error("No compatible app installed");
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            refs.clear();
+            invalidateRefs();
             return response("ok",true,"app",app);
         } catch (RuntimeException failure) { return error("Android could not open this app"); }
     }
