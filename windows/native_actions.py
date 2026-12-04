@@ -23,7 +23,7 @@ REF = re.compile(r"@s[a-zA-Z0-9_-]+:e[0-9]+\Z")
 WINDOW = re.compile(r"w-[a-zA-Z0-9_-]+\Z")
 ALLOWED_TOOLS = {
     "desktop_status", "desktop_list_windows", "desktop_snapshot",
-    "desktop_click", "desktop_type",
+    "desktop_click", "desktop_type", "desktop_set_value",
 }
 
 
@@ -95,6 +95,7 @@ class Engine:
         self.messages = None
         self.next_id = 0
         self.names = set()
+        self.schemas = {}
         self.refs = {}
         self.contexts = {}
         self.lock = threading.Lock()
@@ -197,10 +198,11 @@ class Engine:
         while True:
             listing = self._rpc("tools/list", {"cursor": cursor} if cursor else {}, deadline, permitted)
             self.names.update(t.get("name") for t in listing.get("tools", []))
+            self.schemas.update({t.get("name"): t.get("inputSchema", {}) for t in listing.get("tools", [])})
             cursor = listing.get("nextCursor")
             if not cursor:
                 break
-        missing = ALLOWED_TOOLS - self.names
+        missing = (ALLOWED_TOOLS - {"desktop_set_value"}) - self.names
         if missing:
             self.close()
             raise RuntimeError("Native MCP is missing required tools: " + ", ".join(sorted(missing)))
@@ -335,7 +337,18 @@ class Engine:
                 call_args["ref_id"]=current
                 call_args["timeout_ms"]=min(2200,max(100,int((deadline-time.monotonic())*1000)-100))
                 call_args["text"] = content
-            action = self.call("desktop_click" if operation == "native_click" else "desktop_type", call_args, deadline, permitted)
+            tool = "desktop_click" if operation == "native_click" else "desktop_type"
+            if operation == "native_type" and ("\n" in content or "\r" in content or "\t" in content):
+                self.start(deadline, permitted)
+                if "desktop_set_value" not in self.names:
+                    return {"ok": False, "error": "Native semantic text replacement is unavailable"}
+                tool = "desktop_set_value"
+                props = self.schemas.get(tool, {}).get("properties", {})
+                if "value" in props:
+                    call_args["value"] = call_args.pop("text")
+                elif "text" not in props:
+                    return {"ok": False, "error": "Unsupported semantic text schema"}
+            action = self.call(tool, call_args, deadline, permitted)
             # Invalidate refs from the affected window regardless of the action's success.
             self.refs.clear(); self.contexts.clear()
             result = {"ok": bool(action.get("ok")), "action": action}
