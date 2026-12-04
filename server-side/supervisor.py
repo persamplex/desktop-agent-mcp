@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_skill_list", "android_skill_plan", "android_skill_run", "android_demo_import", "android_app_map_list", "android_app_map_read", "android_app_map_current", "android_app_map_plan", "android_app_map_run", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
+    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_skill_list", "android_skill_plan", "android_skill_run", "android_demo_import", "android_task_prepare", "android_app_map_list", "android_app_map_read", "android_app_map_current", "android_app_map_plan", "android_app_map_run", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
 )
 
 def annotate_device(device):
@@ -99,6 +99,7 @@ import remote_actions as _remote
 import ui_atlas
 import ui_skills
 import app_map_planner
+import task_preflight
 import base64
 
 ANDROID_BLOCKERS = {
@@ -820,6 +821,27 @@ async def android_app_map_run(agent:str,package_id:str,start_state:str,goal_stat
         if tid:
             closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
             result["task_closed"]=bool(closed.get("ok"))
+
+@mcp.tool()
+async def android_task_prepare(agent:str,package_id:str,start_state:str="",goal_state:str="",label:str="Preparing Android task")->dict:
+    """Preferred beginning of a user-authorized Android navigation task. Opens one task lease, reads the client's locally approved historical map without opening the target app, and returns compact controls, observed transitions, and candidate strategy. The agent chooses a guarded route or inspects fresh UI and constructs a Reflex chain. Never dispatches input. If learning/sharing is unavailable, manual observation remains available under normal permissions. Optional state IDs must be from a previously observed map. Historical hints are not authority to click; do not retry an uncertain input. Always end the returned task_id when finished. Use auto_task=false for tools within this task."""
+    if not _map_pkg(package_id) or bool(start_state)!=bool(goal_state) or (start_state and (not _map_id(start_state) or not _map_id(goal_state))):
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an observed package ID and optionally two structural state IDs"}
+    opened=await agent_task_start(agent,label)
+    if not opened.get("ok"):return opened
+    tid=opened["task_id"]
+    try:
+        try:
+            data=await android_app_map_read(agent,package_id,False)
+            preflight=task_preflight.summarize(package_id,data,start_state,goal_state)
+        except Exception:
+            preflight=task_preflight.summarize(package_id,{"ok":False,"error_code":"MAP_UNAVAILABLE"})
+        return {**opened,"preflight":preflight,
+                "next_tools":{"inspect":"android_find_elements","execute":"android_reflex_chain",
+                              "contextual_replay":"android_app_map_run","close":"agent_task_end"}}
+    except BaseException:
+        await agent_task_end(agent,tid,"failed")
+        raise
 
 @mcp.tool()
 async def android_demo_import(agent:str,package_id:str,auto_task:bool=True)->dict:
