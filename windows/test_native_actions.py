@@ -4,12 +4,16 @@ from native_actions import Engine
 class Fake(Engine):
     def __init__(self):
         super().__init__(); self.n=0; self.active=True; self.tab='New file'; self.focused=True; self.value=''; self.sent=[]
+    def start(self,*args):
+        self.names.add('desktop_set_value'); self.schemas['desktop_set_value']={'properties':{'value':{}}}
     def foreground_matches(self,*args): return self.active
     def call(self,tool,args,deadline,permitted):
         self.sent.append((tool,dict(args)))
         if tool=='desktop_snapshot':
             self.n+=1; snap=f'@s{self.n}:e1'
             return {'ok':True,'data':{'window':{'id':'w-1','title':'Notepad'},'tree':{'children':[{'role':'textfield','name':'Text editor','ref_id':snap,'states':['focused'] if self.focused else [],'value':self.value},{'role':'tab','name':self.tab,'states':['selected']} ]}}}
+        if tool=='desktop_set_value':
+            self.value=args['value']; return {'ok':True}
         if tool=='desktop_type':
             assert args['ref_id']==f'@s{self.n}:e1'
             self.value+=args['text']; return {'ok':True}
