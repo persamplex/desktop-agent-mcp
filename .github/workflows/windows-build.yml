@@ -1,32 +1,107 @@
-name: Windows executable
+name: Windows release
+
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows-build.yml'
   workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     defaults:
       run:
+        shell: pwsh
         working-directory: windows
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+          architecture: x64
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Read Windows client version
+        id: version
+        run: |
+          $source = Get-Content main.py -Raw
+          if ($source -notmatch 'Desktop Agent Hub \| ([0-9]+\.[0-9]+(?:\.[0-9]+)?)') {
+            throw 'Cannot determine Windows client version'
+          }
+          "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
       - name: Install build dependencies
         run: |
           python -m pip install -r requirements.txt "pyinstaller>=6.11,<7"
           npm install -g agent-desktop@1.4.0
       - name: Build and verify standalone Windows executable
         run: python build_exe.py
+      - name: Validate release files and generate checksum
+        run: |
+          $exe = Get-Item dist/DesktopAgentHub.exe -ErrorAction Stop
+          $report = Get-Content dist/standalone-test.json -Raw | ConvertFrom-Json
+          if (-not $report.ok -or -not $report.frozen) {
+            throw 'Standalone test failed'
+          }
+          foreach ($check in @('qt_render', 'crypto', 'websocket_import', 'bundled_engine', 'native_status')) {
+            if ($report.checks.$check -ne $true) { throw "Missing or failed check: $check" }
+          }
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  DesktopAgentHub.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: DesktopAgentHub-Windows
           path: |
-            windows/dist/*.exe
+            windows/dist/DesktopAgentHub.exe
             windows/dist/standalone-test.json
+            windows/dist/SHA256SUMS.txt
           if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: DesktopAgentHub-Windows
+          path: release-files
+      - name: Publish verified Windows release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-files
+          sha256sum --check SHA256SUMS.txt
+          tag="windows-v${VERSION}-build.${RUN_NUMBER}.${RUN_ATTEMPT}"
+          gh release create "$tag" DesktopAgentHub.exe standalone-test.json SHA256SUMS.txt \
+            --target "$COMMIT_SHA" \
+            --title "Windows v${VERSION} (build ${RUN_NUMBER}.${RUN_ATTEMPT})" \
+            --notes "Automated Windows build from commit $COMMIT_SHA. Standalone smoke test passed with restricted PATH. No separate Python or npm installation is intended. This executable is unsigned." \
+            --latest
