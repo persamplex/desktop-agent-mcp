@@ -37,6 +37,10 @@ final class StructuralPolicy {
         int strong=0;for(String s:unique)if(STRONG_MENU.contains(s))strong++;
         return strong>=(scroll?2:1);
     }
+    static boolean menuSubset(List<String> known,int total,boolean scroll){
+        if(total<3||total>12||known.size()>total||known.size()*2<total)return false;
+        return menuGroup(known,scroll);
+    }
     static boolean tabGroup(List<String> labels){
         if(labels==null||labels.size()<3||labels.size()>7)return false;
         Set<String> unique=new HashSet<>(labels);

@@ -20,6 +20,11 @@ class MapTests(unittest.TestCase):
  def test_partial_never_replay(self):
   self.states[0]["partial"]=True
   self.assertTrue(self.route()["requires_validation"]);self.assertFalse(self.route(True)["ok"])
+ def test_inferred_row_never_replay(self):
+  self.edges=self.edges[:2]
+  self.states[0]["nodes"][0]["kind"]="inferred_row"
+  self.states[0]["nodes"][0]["advisory_only"]=True
+  self.assertTrue(self.route()["requires_validation"]);self.assertFalse(self.route(True)["ok"])
  def test_alternatives_and_composition(self):
   result=self.route(True);self.assertTrue(result["ok"]);self.assertEqual(len(result["alternatives"]),2);self.assertEqual(len(result["route"]),2)
  def test_candidate_only_advisory(self):

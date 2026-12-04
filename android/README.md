@@ -91,3 +91,6 @@ Adaptive learning, filtered foreground structural learning and on-demand map sha
 
 ### 0.18.2 — generic navigation extraction
 Package-independent fixed navigation descriptions and recognized tab/menu IDs, breadth-first bounded scans and partial advisory maps. Catalog reports safe-control coverage, including scans with no retained controls. Partial states are not executable. Sensitive/content filters and local revocation remain. Server 0.18.2 fixes package ID validation. New JVM policy tests run before APK compilation.
+
+### 0.18.3 — submenu learning
+Bounded descendant-label extraction, structural menu/tab groups with parent/child links, fixed-label menu subset recognition and tree display in Learning Lab. Inferred controls are advisory only. Existing content exclusions, explicit replay boundaries and local controls are preserved.

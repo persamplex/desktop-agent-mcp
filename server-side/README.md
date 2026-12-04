@@ -113,3 +113,6 @@ A successful exact replay of previously verified guarded recipes is eligible for
 
 ### 0.18.2
 Fix dotted Android package validation; partial structural states are advisory only. Regression tests cover Telegram/Instagram/Chrome IDs and partial-state execution rejection.
+
+### 0.18.3
+Inferred structural rows are explicitly excluded from executable plans, even when repeated observations make them stable. They remain available as advisory map knowledge.

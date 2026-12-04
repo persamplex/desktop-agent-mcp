@@ -1,6 +1,6 @@
 # Architecture · Desktop Agent Hub / Reflex
 
-Current release family: Android **0.18.2**, Windows **0.24**, server structural map update **0.18**. Versions identify this implementation, not a standardized benchmark.
+Current release family: Android **0.18.3**, Windows **0.24**, server structural map update **0.18.3**. Versions identify this implementation, not a standardized benchmark.
 
 ## End-to-end data flow
 
@@ -113,3 +113,6 @@ One-time page entry transitions and ripple feedback respect reduced motion. Lear
 
 ## 0.18.2 — broad native navigation coverage
 Generic fixed-vocabulary content descriptions, native leaf controls and recognized static navigation IDs cover app chrome independent of package, including social/messaging navigation. No arbitrary user content or message text is retained. Breadth-first bounded scanning prioritizes shallow toolbar/tab controls; large trees may yield partial advisory states, which never authorize replay or transitions. Separate coverage statuses distinguish mapped apps from scans with no safe controls. Background event storms are throttled; one bounded retry for sparse/limited observations. MCP package validation accepts normal dotted package IDs. The 48-app retention cap and sensitive/protected exclusions remain. Actual coverage depends on the Android accessibility tree; not every app exposes readable navigation. No guarantee of full maps or recognition of every control.
+
+## 0.18.3 — submenu and parent/child learning
+Native clickable rows may expose a single fixed navigation label on a bounded descendant. The scanner rejects editable, sensitive, web and content branches, nested interactive controls, ambiguous labels and unknown labels. A compact group of distinct fixed labels can form a synthetic menu/tab parent with child IDs independent of coordinates. Small native ScrollViews may yield a menu only with multiple distinct strong menu labels and a sufficient known-row ratio; RecyclerView/ListView/chat feeds are still excluded. Unknown rows are discarded, never stored. Inferred nodes are advisory only, cannot authorize replay or be used as automatic click sources, and the server planner also excludes them from executable routes. A known native opener can still have an observed transition to the inferred menu state. Learning Lab renders the stored parent/child tree with inferred labels marked. Fresh observations renew transient click attribution without artificially incrementing visit counts. The rules are conservative: unfamiliar or ambiguous menus can still be skipped. Live validation is required to establish actual Telegram menu coverage.

@@ -27,6 +27,9 @@ public final class StructuralPolicyTest {
         check(StructuralPolicy.description("New Group").equals("new group"));
         check(StructuralPolicy.description("Saved Messages").equals("saved messages"));
         check(StructuralPolicy.description("Saved Messages 5").isEmpty());
+        check(StructuralPolicy.menuSubset(java.util.Arrays.asList("contacts","calls","saved messages","new group"),6,true));
+        check(!StructuralPolicy.menuSubset(java.util.Arrays.asList("contacts","calls","saved messages","new group"),9,true));
+        check(!StructuralPolicy.menuSubset(java.util.Arrays.asList("search","contacts","calls"),4,true));
         System.out.println("PASS "+count+" structural policy assertions");
     }
 }

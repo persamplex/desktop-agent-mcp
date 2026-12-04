@@ -87,14 +87,29 @@ public final class LearningActivity extends Activity {
             JSONObject map=maps.read(packages[i],false);JSONArray states=map.optJSONArray("states"),edges=map.optJSONArray("edges");
             StringBuilder body=new StringBuilder();if(states!=null)for(int j=0;j<states.length();j++){
                 JSONObject state=states.optJSONObject(j);body.append("State ").append(j+1).append(" · ").append(state.optInt("visits")).append(state.optBoolean("partial")?" visits · partial\n":" visits\n");
-                JSONArray nodes=state.optJSONArray("nodes");if(nodes!=null)for(int k=0;k<nodes.length();k++){
-                    JSONObject n=nodes.optJSONObject(k);if(!n.optString("label").isEmpty())body.append("  ").append(n.optString("label")).append(n.optBoolean("stable")?" ✓":" · candidate").append("\n");
+                JSONArray nodes=state.optJSONArray("nodes");
+                if(nodes!=null){
+                    Map<String,List<JSONObject>> children=new HashMap<>();
+                    for(int k=0;k<nodes.length();k++){JSONObject n=nodes.optJSONObject(k);if(n!=null)children.computeIfAbsent(n.optString("parent"),key->new ArrayList<>()).add(n);}
+                    appendMapTree(body,children,"",0,new HashSet<>());
                 }body.append("\n");
             }
             if(states==null)body.append(map.optString("error","No eligible controls yet")).append("\n");
             body.append("Observed routes: ").append(edges==null?0:edges.length());
             new AlertDialog.Builder(this).setTitle(appName(packages[i])).setMessage(body.toString()).setPositiveButton("Close",null).show();
         }).setNegativeButton("Close",null).show();
+    }
+    private void appendMapTree(StringBuilder body,Map<String,List<JSONObject>> children,String parent,int depth,Set<String> seen){
+        if(depth>10)return;
+        for(JSONObject n:children.getOrDefault(parent,Collections.emptyList())){
+            String id=n.optString("id");if(id.isEmpty()||!seen.add(id))continue;
+            String kind=n.optString("kind"),label=n.optString("label");
+            if(label.isEmpty())label=kind.equals("menu_group")?"Menu":kind.equals("tab_group")?"Tabs":"Container";
+            for(int i=0;i<=depth;i++)body.append("  ");
+            body.append(label);
+            if(n.optBoolean("clickable"))body.append(n.optBoolean("advisory_only")?" · inferred":n.optBoolean("stable")?" ✓":" · candidate");
+            body.append("\n");appendMapTree(body,children,id,depth+1,seen);
+        }
     }
     private ArrayAdapter<String> adapter(List<String> labels){return new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels){
         @Override public View getView(int p,View old,android.view.ViewGroup parent){TextView t=(TextView)super.getView(p,old,parent);t.setTextColor(TEXT);t.setPadding(dp(12),dp(10),dp(12),dp(10));return t;}

@@ -234,24 +234,25 @@ final class AppMap {
         String r=role(n);
         if(scroll&&!r.equals("android.widget.ScrollView"))return false;
         if(!scroll&&!(r.equals("android.widget.FrameLayout")||r.equals("android.widget.LinearLayout")||r.equals("android.widget.RelativeLayout")||r.equals("android.view.View")||r.equals("custom")))return false;
-        List<AccessibilityNodeInfo> rows=new ArrayList<>();List<String> labels=new ArrayList<>();
+        List<AccessibilityNodeInfo> rows=new ArrayList<>();List<String> labels=new ArrayList<>();List<Integer> retained=new ArrayList<>();
         try{
             for(int i=0;i<n.getChildCount();i++){
                 if(SystemClock.elapsedRealtime()>=deadline)return false;
                 AccessibilityNodeInfo child=n.getChild(i);if(child==null)return false;
                 rows.add(child);String label=rowLabel(child,f.pkg,f.window,deadline);
-                if(label.isEmpty())return false;
-                labels.add(label);
+                // Unknown labels are never copied. Only a simple fixed-label
+                // subset with strong menu evidence may survive.
+                if(!label.isEmpty()){retained.add(i);labels.add(label);}
             }
-            boolean menu=StructuralPolicy.menuGroup(labels,scroll);
-            boolean tabs=!scroll&&StructuralPolicy.tabGroup(labels);
+            boolean menu=StructuralPolicy.menuSubset(labels,rows.size(),scroll);
+            boolean tabs=!scroll&&labels.size()==rows.size()&&StructuralPolicy.tabGroup(labels);
             if(!menu&&!tabs)return false;
             String kind=menu?"menu_group":"tab_group";
             List<String> sorted=new ArrayList<>(labels);Collections.sort(sorted);
             String key=UiAtlas.digest(f.pkg+"|"+parent+"|"+ancestry+"|"+r+"|"+kind+"|"+String.join("|",sorted));
             f.add(new Node(key,"",r,parent,"",false,false,kind),n);
-            for(int i=0;i<rows.size();i++){
-                AccessibilityNodeInfo child=rows.get(i);String label=labels.get(i),role=role(child),resource=resource(child,f.pkg);
+            for(int i=0;i<retained.size();i++){
+                AccessibilityNodeInfo child=rows.get(retained.get(i));String label=labels.get(i),role=role(child),resource=resource(child,f.pkg);
                 String childKey=UiAtlas.digest(f.pkg+"|"+key+"|"+role+"|"+resource+"|"+label);
                 f.add(new Node(childKey,label,role,key,resource,true,child.isSelected(),"inferred_row"),child);
             }
@@ -317,7 +318,7 @@ final class AppMap {
         }
         String next=parent,chain=ancestry;
         if(container||control){
-            String key=UiAtlas.digest(f.pkg+"|"+parent+"|"+ancestry+"|"+r+"|"+id+"|"+(control?label:""));
+            String key=UiAtlas.digest(f.pkg+"|"+parent+"|"+ancestry+"|"+r+"|"+id+"|"+(control?label:"")+(inferred?"|inferred_row":""));
             f.add(new Node(key,control?label:"",r,parent,id,control,control&&n.isSelected(),inferred?"inferred_row":"native"),n);
             next=key;chain="";
             if(inferred)return;
@@ -407,7 +408,7 @@ final class AppMap {
         for(String k:keys(nodes)){
             JSONObject n=obj(nodes,k);
             if(n.optBoolean("clickable")&&label.equals(n.optString("label"))&&r.equals(n.optString("role"))&&resource.equals(n.optString("resource_key"))){
-                if(n.optString("kind").equals("inferred_row")&&!label.equals(rowLabel(source,pkg,source.getWindowId(),SystemClock.elapsedRealtime()+25)))continue;
+                if(n.optString("kind").equals("inferred_row"))continue;
                 if(!match.isEmpty())return;match=k;
             }
         }
