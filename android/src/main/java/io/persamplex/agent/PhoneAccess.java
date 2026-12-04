@@ -832,10 +832,10 @@ public final class PhoneAccess extends AccessibilityService {
             if (protectedWindow(root) || hasSensitiveFocus(root) || !pkg.equals(foreground(root))) {
                 finishBatch(session,pkg,results,false,result,false,"Foreground changed or protected input is focused"); return;
             }
-            boolean found=false,complete=true;
+            boolean found=false;
             if (seek) {
-                ExactSearch search=exactNodes(root,wanted,"wait",Math.min(until,SystemClock.elapsedRealtime()+450));
-                try { found=!search.nodes.isEmpty(); complete=!search.incomplete; }
+                ExactSearch search=exactNodes(root,wanted,"wait",Math.min(until,SystemClock.elapsedRealtime()+650));
+                try { found=!search.nodes.isEmpty(); }
                 finally { recycleNodes(search.nodes); }
             }
             if ((seek && found) || (!seek && scrolled>0)) {
@@ -846,13 +846,11 @@ public final class PhoneAccess extends AccessibilityService {
                 main.post(() -> runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires)); return;
             }
             if (scrolled>=max || SystemClock.elapsedRealtime()>=until-280) {
-                finishBatch(session,pkg,results,inspect,result,false,"Target not found within scroll limit/deadline ("+scrolled+" scrolls)"); return;
+                finishBatch(session,pkg,results,inspect,result,false,"Target not observed within bounded scans and scrolls ("+scrolled+" scrolls)"); return;
             }
-            if (seek && !complete) {
-                // A truncated read must not be interpreted as a proven miss.
-                awaitUi(pkg,result,() -> runScrollStep(session,pkg,steps,i,results,inspect,result,expires,until,started,scrolled,observedScroll),35,120);
-                return;
-            }
+            // The caller explicitly authorized bounded scrolling. A partial
+            // read does not prove absence, but can advance the search; never
+            // use it to authorize a click or claim that a target is absent.
             Rect bounds=new Rect(); root.getBoundsInScreen(bounds);
             Rect screen=getSystemService(android.view.WindowManager.class).getCurrentWindowMetrics().getBounds();
             if (!bounds.intersect(screen) || bounds.width()<120 || bounds.height()<180 || !sameForeground(root)) {
