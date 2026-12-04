@@ -49,15 +49,21 @@ public final class LearningActivity extends Activity {
             .setMessage("This removes indexer preferences and chart history on this device. Server skills are not affected.")
             .setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{store.clear();load();}).show());
         buttons.addView(refresh,new LinearLayout.LayoutParams(0,dp(45),1));LinearLayout.LayoutParams second=new LinearLayout.LayoutParams(0,dp(45),1);second.leftMargin=dp(8);buttons.addView(reset,second);add(root,buttons,14);
-        Button teach=button("Teach a clock route");
-        teach.setOnClickListener(v->teachClock());add(root,teach,8);
-        Button review=button("Review / stop teaching");
-        review.setOnClickListener(v->reviewTeaching());add(root,review,8);
-        Button forget=button("Clear local demonstrations");
-        forget.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Clear clock demonstrations?")
-            .setMessage("Removes local approved hints and pending examples. Imported hub hints must be cleared separately.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->Teaching.get(this).clear()).show());
-        add(root,forget,14);
+        AppMap maps=AppMap.get(this);
+        add(root,text("STRUCTURAL APP MEMORY",12,TEAL),6);
+        add(root,text("Automatically learns stable native controls in approved foreground apps. No web pages, chat lists, editable values or coordinates are retained.",13,MUTED),8);
+        Switch automatic=new Switch(this);automatic.setText("Continuous structural learning");automatic.setTextColor(TEXT);automatic.setChecked(maps.enabled());
+        automatic.setOnCheckedChangeListener((v,on)->{
+            if(on&&maps.approved().isEmpty()){v.setChecked(false);chooseMapApps();return;}
+            maps.setEnabled(on);
+        });add(root,automatic,8);
+        Button scope=button("Choose apps to learn");scope.setOnClickListener(v->chooseMapApps());add(root,scope,8);
+        Switch sharing=new Switch(this);sharing.setText("Share structural maps with enrolled hub");sharing.setTextColor(TEXT);sharing.setChecked(maps.sharing());
+        sharing.setOnCheckedChangeListener((v,on)->maps.setSharing(on));add(root,sharing,8);
+        Button memory=button("Inspect learned app maps");memory.setOnClickListener(v->showMaps());add(root,memory,8);
+        Button forget=button("Clear app maps");forget.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Clear structural memory?")
+            .setMessage("Deletes all local app trees and observed routes. Does not clear existing server skills.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->maps.clear()).show());add(root,forget,14);
         add(root,text("APP",11,MUTED),4);apps=new Spinner(this);apps.setBackground(shape(CARD,8));add(root,apps,12);
         add(root,text("METRIC",11,MUTED),4);metric=new Spinner(this);metric.setBackground(shape(CARD,8));
         metric.setAdapter(adapter(Arrays.asList("Batch · per completed step","Browser · per completed page")));add(root,metric,12);
@@ -66,36 +72,48 @@ public final class LearningActivity extends Activity {
         apps.setOnItemSelectedListener(listen);metric.setOnItemSelectedListener(listen);
         load();
     }
-    private void teachClock(){
-        Teaching t=Teaching.get(this);
-        if(t.pending()){reviewTeaching();return;}
-        if(PhoneAccess.current==null){Toast.makeText(this,"Enable Accessibility first",Toast.LENGTH_SHORT).show();return;}
-        ArrayList<String> packages=new ArrayList<>(),labels=new ArrayList<>();
-        for(String pkg:Teaching.PACKAGES)if(getPackageManager().getLaunchIntentForPackage(pkg)!=null){packages.add(pkg);labels.add(appName(pkg));}
-        if(packages.isEmpty()){Toast.makeText(this,"No supported clock app found",Toast.LENGTH_SHORT).show();return;}
-        new AlertDialog.Builder(this).setTitle("Teach manually · 60 seconds")
-            .setMessage("Choose the clock below, then tap Alarm, Timer, Stopwatch or World clock. Only transitions between these tabs are observed. Nothing is shared until you review and approve. Return to Learning Lab to stop.")
-            .setPositiveButton("Choose clock",(dialog,which)->new AlertDialog.Builder(this).setTitle("Select clock")
-                .setItems(labels.toArray(new String[0]),(d,i)->{
-                    String pkg=packages.get(i);
-                    if(t.start(pkg)){try{startActivity(getPackageManager().getLaunchIntentForPackage(pkg));}
-                    catch(RuntimeException e){t.discard();Toast.makeText(this,"Clock could not be opened",Toast.LENGTH_SHORT).show();}}
-                }).setNegativeButton("Cancel",null).show()).setNegativeButton("Cancel",null).show();
+    private void chooseMapApps(){
+        AppMap maps=AppMap.get(this);
+        android.content.pm.PackageManager pm=getPackageManager();
+        Intent launcher=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        TreeMap<String,String> labels=new TreeMap<>();
+        for(android.content.pm.ResolveInfo row:pm.queryIntentActivities(launcher,0)){
+            if(row.activityInfo==null)continue;String pkg=row.activityInfo.packageName;
+            if(AppMap.allowedPackage(pkg)&&!pkg.equals(getPackageName()))labels.put(pkg,appName(pkg)+" · "+pkg);
+        }
+        List<String> packages=new ArrayList<>(labels.keySet());String[] names=new String[packages.size()];boolean[] checked=new boolean[packages.size()];
+        Set<String> approved=maps.approved();
+        for(int i=0;i<packages.size();i++){names[i]=labels.get(packages.get(i));checked[i]=approved.contains(packages.get(i));}
+        new AlertDialog.Builder(this).setTitle("Approve up to 24 apps")
+            .setMultiChoiceItems(names,checked,(d,i,on)->checked[i]=on)
+            .setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w)->{
+                Set<String> chosen=new LinkedHashSet<>();for(int i=0;i<packages.size();i++)if(checked[i])chosen.add(packages.get(i));
+                if(chosen.size()>AppMap.MAX_APPS){Toast.makeText(this,"Select at most 24 apps",Toast.LENGTH_LONG).show();return;}
+                maps.setApproved(chosen);maps.setEnabled(!chosen.isEmpty());recreate();
+            }).show();
     }
-    private void reviewTeaching(){
-        Teaching t=Teaching.get(this);t.stop();
-        if(!t.pending()){Toast.makeText(this,"No observed clock transitions",Toast.LENGTH_SHORT).show();return;}
-        new AlertDialog.Builder(this).setTitle("Review teaching hints")
-            .setMessage(t.review()+"\nApprove sharing only these tab transitions with your enrolled hub. They remain unverified until a guarded automated run succeeds.")
-            .setNegativeButton("Discard",(d,w)->t.discard())
-            .setNeutralButton("Later",null)
-            .setPositiveButton("Approve",(d,w)->Toast.makeText(this,"Approved "+t.approve()+" hints",Toast.LENGTH_SHORT).show()).show();
+    private void showMaps(){
+        AppMap maps=AppMap.get(this);JSONArray rows=maps.catalog(false).optJSONArray("apps");
+        if(rows==null||rows.length()==0){Toast.makeText(this,"No structural maps learned yet",Toast.LENGTH_SHORT).show();return;}
+        String[] names=new String[rows.length()],packages=new String[rows.length()];
+        for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);packages[i]=r.optString("package_id");names[i]=appName(packages[i])+" · "+r.optInt("states")+" states · "+r.optInt("transitions")+" routes";}
+        new AlertDialog.Builder(this).setTitle("Learned app maps").setItems(names,(d,i)->{
+            JSONObject map=maps.read(packages[i],false);JSONArray states=map.optJSONArray("states"),edges=map.optJSONArray("edges");
+            StringBuilder body=new StringBuilder();if(states!=null)for(int j=0;j<states.length();j++){
+                JSONObject state=states.optJSONObject(j);body.append("State ").append(j+1).append(" · ").append(state.optInt("visits")).append(" visits\n");
+                JSONArray nodes=state.optJSONArray("nodes");if(nodes!=null)for(int k=0;k<nodes.length();k++){
+                    JSONObject n=nodes.optJSONObject(k);if(!n.optString("label").isEmpty())body.append("  ").append(n.optString("label")).append(n.optBoolean("stable")?" ✓":" · candidate").append("\n");
+                }body.append("\n");
+            }
+            body.append("Observed routes: ").append(edges==null?0:edges.length());
+            new AlertDialog.Builder(this).setTitle(appName(packages[i])).setMessage(body.toString()).setPositiveButton("Close",null).show();
+        }).setNegativeButton("Close",null).show();
     }
     private ArrayAdapter<String> adapter(List<String> labels){return new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels){
         @Override public View getView(int p,View old,android.view.ViewGroup parent){TextView t=(TextView)super.getView(p,old,parent);t.setTextColor(TEXT);t.setPadding(dp(12),dp(10),dp(12),dp(10));return t;}
         @Override public View getDropDownView(int p,View old,android.view.ViewGroup parent){TextView t=(TextView)super.getDropDownView(p,old,parent);t.setTextColor(TEXT);t.setBackgroundColor(CARD);return t;}
     };}
-    @Override protected void onResume(){super.onResume();if(store!=null&&apps!=null){load();Teaching.get(this).stop();}}
+    @Override protected void onResume(){super.onResume();if(store!=null&&apps!=null)load();}
     private String appName(String pkg){
         try{return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString();}
         catch(Exception ignored){return pkg;}

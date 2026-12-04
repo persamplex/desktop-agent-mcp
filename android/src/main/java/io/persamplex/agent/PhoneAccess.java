@@ -368,63 +368,110 @@ public final class PhoneAccess extends AccessibilityService {
         }catch(JSONException ignored){}
         result.complete(out);
     }
-    private long lastTeachProbe;
-    private final Runnable teachingProbe=()->{
-        Teaching teach=Teaching.get(this);
-        if(teach.scope().isEmpty()||liveBusy||liveAllowed())return;
-        AccessibilityNodeInfo root=observationRoot();
-        if(root==null)return;
-        try{
-            if(!teach.accepts(foreground(root))||protectedWindow(root)||hasSensitiveFocus(root))return;
-            String selected="";
-            for(String tab:Teaching.TABS){
-                List<AccessibilityNodeInfo> nodes=root.findAccessibilityNodeInfosByText(tab);
-                if(nodes==null)continue;
-                try{
-                    for(AccessibilityNodeInfo n:nodes){
-                        if(n==null||sensitive(n)||n.isEditable()||!n.isVisibleToUser()||!n.isSelected()||!normalized(semanticName(n)).equals(normalized(tab)))continue;
-                        if(!selected.isEmpty()&&!selected.equals(tab))return;
-                        selected=tab;
-                    }
-                }finally{for(AccessibilityNodeInfo n:nodes)if(n!=null)n.recycle();}
-            }
-            if(!selected.isEmpty())teach.observe(selected);
-        }catch(RuntimeException ignored){}finally{root.recycle();}
+    private long mapLastScan;
+    private String mapScheduledPackage="";
+    private final Runnable mapProbe=()->{
+        mapScheduledPackage="";
+        if(current!=this||liveBusy||!mapScreenSafe())return;
+        scanAppMap(false);
     };
-    private void teachingEvent(AccessibilityEvent event){
-        Teaching teach=Teaching.get(this);
-        if(teach.scope().isEmpty())return;
-        if(liveBusy||liveAllowed()){teach.stop();return;}
-        String pkg=String.valueOf(event.getPackageName());
-        int type=event.getEventType();
-        if(!pkg.equals(teach.scope())){
-            // Ignore unrelated background accessibility events; only a
-            // confirmed foreground change ends the scoped demonstration.
-            if(type==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED||type==AccessibilityEvent.TYPE_WINDOWS_CHANGED){
-                AccessibilityNodeInfo root=observationRoot();
-                try{if(root!=null&&!teach.accepts(foreground(root)))main.removeCallbacks(teachingProbe);}
-                finally{if(root!=null)root.recycle();}
+    private boolean mapScreenSafe(){
+        return getSystemService(PowerManager.class).isInteractive() &&
+            !getSystemService(android.app.KeyguardManager.class).isKeyguardLocked();
+    }
+    private void scanAppMap(boolean force){
+        AppMap map=AppMap.get(this);
+        if(!map.enabled()||!mapScreenSafe()){map.resetContext();return;}
+        long now=SystemClock.elapsedRealtime();
+        if(!force&&now-mapLastScan<1200)return;
+        mapLastScan=now;
+        AccessibilityNodeInfo root=getRootInActiveWindow();
+        if(root==null){map.resetContext();return;}
+        try{
+            String pkg=String.valueOf(root.getPackageName());
+            if(!map.eligible(pkg)||protectedWindow(root)||hasSensitiveFocus(root)){map.resetContext();return;}
+            try(AppMap.Frame frame=AppMap.capture(root,pkg,SystemClock.elapsedRealtime()+180)){
+                map.observe(frame);
             }
-            return;
+        }finally{root.recycle();}
+    }
+    private void mapEvent(AccessibilityEvent event){
+        AppMap map=AppMap.get(this);
+        if(!map.enabled())return;
+        if(!mapScreenSafe()){main.removeCallbacks(mapProbe);map.resetContext();return;}
+        int type=event.getEventType();
+        if(type!=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED&&type!=AccessibilityEvent.TYPE_WINDOWS_CHANGED&&
+            type!=AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED&&type!=AccessibilityEvent.TYPE_VIEW_CLICKED&&type!=AccessibilityEvent.TYPE_VIEW_SELECTED)return;
+        String pkg=String.valueOf(event.getPackageName());
+        if(type==AccessibilityEvent.TYPE_VIEW_CLICKED&&map.eligible(pkg)&&!liveBusy){
+            AccessibilityNodeInfo root=getRootInActiveWindow(),source=event.getSource();
+            try{
+                if(root!=null&&source!=null&&pkg.equals(String.valueOf(root.getPackageName()))&&!protectedWindow(root)&&!hasSensitiveFocus(root)){
+                    try(AppMap.Frame frame=AppMap.capture(root,pkg,SystemClock.elapsedRealtime()+150)){
+                        map.action(frame,source);
+                    }
+                }
+            }finally{if(root!=null)root.recycle();if(source!=null)source.recycle();}
         }
-        if(!teach.accepts(pkg)){main.removeCallbacks(teachingProbe);return;}
-        if(type==AccessibilityEvent.TYPE_VIEW_CLICKED){
-            AccessibilityNodeInfo source=event.getSource();
-            if(source!=null)try{
-                if(!sensitive(source)&&!source.isEditable()&&source.isVisibleToUser())
-                    for(String tab:Teaching.TABS)if(normalized(semanticName(source)).equals(normalized(tab))){teach.click(tab);break;}
-            }finally{source.recycle();}
-            main.removeCallbacks(teachingProbe);main.postDelayed(teachingProbe,120);
-        }else if(type==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED||type==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED||type==AccessibilityEvent.TYPE_VIEW_SELECTED){
-            long now=SystemClock.elapsedRealtime();
-            if(now-lastTeachProbe>=250){lastTeachProbe=now;main.removeCallbacks(teachingProbe);main.postDelayed(teachingProbe,80);}
+        // Foreground switches matter; background content events never schedule scanning.
+        if(!map.eligible(pkg)&&type!=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED&&type!=AccessibilityEvent.TYPE_WINDOWS_CHANGED)return;
+        if(liveBusy)return;
+        if(main.hasCallbacks(mapProbe)&&pkg.equals(mapScheduledPackage)&&type!=AccessibilityEvent.TYPE_VIEW_CLICKED)return;
+        main.removeCallbacks(mapProbe);mapScheduledPackage=pkg;
+        main.postDelayed(mapProbe,Math.max(300,mapLastScan+1200-SystemClock.elapsedRealtime()));
+    }
+    private void runMapStep(HubService session,JSONObject args,CompletableFuture<JSONObject> result,long expires){
+        String pkg=args.optString("package_id"),from=args.optString("from"),action=args.optString("action"),to=args.optString("to");
+        AppMap map=AppMap.get(this);
+        if(!map.canStep(pkg,from,action,to)){result.complete(failure("MAP_UNVERIFIED","Route is not sufficiently observed or locally allowed"));return;}
+        AccessibilityNodeInfo root=getRootInActiveWindow();
+        if(root==null){result.complete(failure("MAP_STATE_CHANGED","No active app"));return;}
+        try{
+            if(!session.authorized()||!pkg.equals(String.valueOf(root.getPackageName()))||protectedWindow(root)||hasSensitiveFocus(root)){
+                result.complete(failure("MAP_STATE_CHANGED","Foreground or permission changed"));return;
+            }
+            try(AppMap.Frame frame=AppMap.capture(root,pkg,Math.min(expires-500,SystemClock.elapsedRealtime()+300))){
+                if(!from.equals(frame.id)){result.complete(failure("MAP_STATE_CHANGED","Fresh structural state does not match; inspect again"));return;}
+                AccessibilityNodeInfo node=frame.targets.get(action);
+                if(node==null||!node.refresh()||!validClickNode(node,root.getWindowId())||node.isEditable()||!sameForeground(root)||!session.authorized()||!map.canStep(pkg,from,action,to)||result.isDone()||SystemClock.elapsedRealtime()>=expires-300){
+                    result.complete(failure("MAP_TARGET_CHANGED","Fresh unique target not verified"));return;
+                }
+                // Re-check the entire state and target immediately before dispatch.
+                try(AppMap.Frame fresh=AppMap.capture(root,pkg,Math.min(expires-300,SystemClock.elapsedRealtime()+250))){
+                    AccessibilityNodeInfo target=fresh.targets.get(action);
+                    if(!from.equals(fresh.id)||target==null||!target.equals(node)||!target.refresh()||!validClickNode(target,root.getWindowId())||!sameForeground(root)||!session.authorized()||!map.canStep(pkg,from,action,to)||result.isDone()||SystemClock.elapsedRealtime()>=expires-300){
+                        result.complete(failure("MAP_TARGET_CHANGED","Structural identity changed before dispatch"));return;
+                    }
+                    boolean accepted=target.performAction(AccessibilityNodeInfo.ACTION_CLICK);invalidateRefs();
+                    if(!accepted){map.feedback(pkg,from,action,to,false);result.complete(response("ok",false,"error_code","MAP_CLICK_REJECTED","action_dispatched",true,"verified",false));return;}
+                }
+            }
+        }finally{root.recycle();}
+        long until=Math.min(expires-300,SystemClock.elapsedRealtime()+2500);
+        awaitUi(pkg,result,()->verifyMapStep(session,pkg,from,action,to,result,until),80,180);
+    }
+    private void verifyMapStep(HubService session,String pkg,String from,String action,String to,CompletableFuture<JSONObject> result,long until){
+        if(result.isDone())return;
+        AppMap map=AppMap.get(this);AccessibilityNodeInfo root=getRootInActiveWindow();
+        String observed="";
+        try{
+            if(root==null||!session.authorized()||!map.eligible(pkg)||!map.sharing()||!pkg.equals(String.valueOf(root.getPackageName()))||protectedWindow(root)||hasSensitiveFocus(root)){
+                result.complete(response("ok",false,"error_code","MAP_CONTEXT_LOST","action_dispatched",true,"verified",false));return;
+            }
+            try(AppMap.Frame frame=AppMap.capture(root,pkg,SystemClock.elapsedRealtime()+250)){observed=frame.id;if(!observed.isEmpty())map.observe(frame);}
+        }finally{if(root!=null)root.recycle();}
+        if(to.equals(observed)){map.feedback(pkg,from,action,to,true);result.complete(response("ok",true,"action_dispatched",true,"verified",true,"state_id",to));return;}
+        if(SystemClock.elapsedRealtime()>=until){
+            if(!observed.isEmpty())map.feedback(pkg,from,action,to,false);
+            result.complete(response("ok",false,"error_code","MAP_POSTCONDITION_UNVERIFIED","action_dispatched",true,"verified",false,"observed_state",observed));return;
         }
+        awaitUi(pkg,result,()->verifyMapStep(session,pkg,from,action,to,result,until),80,180);
     }
     private String lastUiPackage="";
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event==null || event.getPackageName()==null) return;
         lastUiPackage=event.getPackageName().toString();
-        teachingEvent(event);
+        mapEvent(event);
         lastUiChange=SystemClock.elapsedRealtime();
         if (!lastUiPackage.equals(getPackageName()) ||
             event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED) uiRevision++;
@@ -445,7 +492,7 @@ public final class PhoneAccess extends AccessibilityService {
             main.postDelayed(pendingUiCheck,Math.max(0,earliestUiCheck-SystemClock.elapsedRealtime()));
         }
     }
-    @Override public void onInterrupt() { Teaching.get(this).stop();main.removeCallbacks(teachingProbe); }
+    @Override public void onInterrupt() { AppMap.get(this).resetContext();AppMap.get(this).flush(true);main.removeCallbacks(mapProbe); }
     @Override public boolean onUnbind(Intent intent) {
         clearService();
         return super.onUnbind(intent);
@@ -453,7 +500,7 @@ public final class PhoneAccess extends AccessibilityService {
     @Override public void onDestroy() { clearService(); super.onDestroy(); }
     private void clearService() {
         if (current==this) {
-            Teaching.get(this).stop();main.removeCallbacks(teachingProbe);
+            AppMap.get(this).resetContext();AppMap.get(this).flush(true);main.removeCallbacks(mapProbe);
             stopLive();atlas.clear();current=null;
             HubService hub=HubService.current;
             if (hub!=null) hub.setControl(false);
@@ -467,7 +514,7 @@ public final class PhoneAccess extends AccessibilityService {
         final long[] uiStarted={0};
         final int[] wakes={0};
         main.post(() -> {
-            Teaching.get(this).stop();main.removeCallbacks(teachingProbe);
+            main.removeCallbacks(mapProbe);
             clearUiCheck();
             liveBusy=true;
             main.removeCallbacks(liveCapture);liveScheduledAt=0;
@@ -490,7 +537,7 @@ public final class PhoneAccess extends AccessibilityService {
             result.complete(out);
         } catch (ExecutionException failure) { out=error("Android could not complete this action"); }
         liveFrame=null;
-        main.post(() -> {clearTypeTarget();liveBusy=false;if (!liveId.isEmpty()) {liveState("changing");scheduleLive(0);}});
+        main.post(() -> {clearTypeTarget();liveBusy=false;if (!liveId.isEmpty()) {liveState("changing");scheduleLive(0);} if(AppMap.get(this).enabled()&&!operation.startsWith("android_map_")){main.removeCallbacks(mapProbe);main.postDelayed(mapProbe,Math.max(300,mapLastScan+1200-SystemClock.elapsedRealtime()));}});
         long finished=SystemClock.elapsedRealtime()-started;
         try {
             AdaptiveStats stats=AdaptiveStats.get(this);
@@ -1155,10 +1202,30 @@ public final class PhoneAccess extends AccessibilityService {
                 startBatch(session,args,result,expires);
                 return;
             case "android_atlas_clear":
-                atlas.clear();AdaptiveStats.get(this).clear();Teaching.get(this).clear();result.complete(response("ok",true,"local_memory_cleared",true));return;
+                atlas.clear();AdaptiveStats.get(this).clear();AppMap.get(this).clear();result.complete(response("ok",true,"local_memory_cleared",true));return;
             case "android_demo_export":
-                JSONArray approved=Teaching.get(this).export(args.optString("package_id"));
-                result.complete(approved==null?failure("TEACHING_NOT_APPROVED","Review and approve a clock demonstration locally first"):response("ok",true,"edges",approved,"hints_only",true));return;
+                result.complete(failure("TEACHING_REPLACED","Use structural app maps"));return;
+            case "android_map_list":
+                result.complete(AppMap.get(this).catalog(true));return;
+            case "android_map_read":
+                result.complete(AppMap.get(this).read(args.optString("package_id"),true));return;
+            case "android_map_current":
+                AppMap map=AppMap.get(this);
+                String pkg=args.optString("package_id");
+                AccessibilityNodeInfo active=getRootInActiveWindow();
+                if(active==null){result.complete(failure("MAP_STATE_CHANGED","No foreground"));return;}
+                try{
+                    if(!map.eligible(pkg)||!map.sharing()||!pkg.equals(String.valueOf(active.getPackageName()))||protectedWindow(active)||hasSensitiveFocus(active)){
+                        result.complete(failure("MAP_STATE_CHANGED","Foreground or map sharing not allowed"));return;
+                    }
+                    try(AppMap.Frame frame=AppMap.capture(active,pkg,SystemClock.elapsedRealtime()+300)){
+                        if(frame.id.isEmpty()){result.complete(failure("MAP_INCOMPLETE","No complete structural frame"));return;}
+                        map.observe(frame);result.complete(response("ok",true,"package_id",pkg,"state_id",frame.id));
+                    }
+                }finally{active.recycle();}
+                return;
+            case "android_map_step":
+                runMapStep(session,args,result,expires);return;
             case "android_browse":
                 new BrowserMission(session,args,result,expires).start();
                 return;

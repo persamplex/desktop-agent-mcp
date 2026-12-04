@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_skill_list", "android_skill_plan", "android_skill_run", "android_demo_import", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
+    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_skill_list", "android_skill_plan", "android_skill_run", "android_demo_import", "android_app_map_list", "android_app_map_read", "android_app_map_current", "android_app_map_plan", "android_app_map_run", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
 )
 
 def annotate_device(device):
@@ -98,6 +98,7 @@ from remote_actions import enqueue, poll, cancel, TaskRequired, wake, trace_read
 import remote_actions as _remote
 import ui_atlas
 import ui_skills
+import app_map_planner
 import base64
 
 ANDROID_BLOCKERS = {
@@ -403,6 +404,8 @@ def android_status(agent:str)->dict:
             available.remove("android_browse")
         if not info.get("android_teaching_v14"):
             available.remove("android_demo_import")
+        if not info.get("android_appmap_v15"):
+            available=[t for t in available if not t.startswith("android_app_map_")]
         if not info.get("android_live_v7"):
             available=[t for t in available if not t.startswith("android_live_")]
         if not info.get("android_atlas_v8"):
@@ -737,6 +740,86 @@ async def android_skill_plan(agent:str,package_id:str,start:str,goal:str,start_s
     if error is not None:return error
     if package_id not in ui_skills.SAFE or not 1<=len(start)<=100 or not 1<=len(goal)<=100:return {"ok":False,"error":"Invalid supported package or marker"}
     return await asyncio.to_thread(_skill_plan,device["id"],package_id,start,goal,start_selected,goal_selected,"",include_demonstrations)
+
+async def _app_map_call(agent,operation,args,auto_task=True):
+    device,error=live_device(agent)
+    if error is not None:return error
+    if not device["info"].get("android_appmap_v15"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.18"}
+    tid=None;result={"ok":False}
+    if auto_task:
+        opened=await agent_task_start(agent,"Reading structural app map")
+        if not opened.get("ok"):return opened
+        tid=opened["task_id"]
+    try:
+        result=await android_action(agent,operation,args)
+    finally:
+        if tid:
+            closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
+            result["task_closed"]=bool(closed.get("ok"))
+    return result
+
+def _map_pkg(p):
+    return len(p)<=255 and bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+",p))
+
+def _map_id(s):
+    return bool(re.fullmatch(r"[a-f0-9]{32}",s))
+
+@mcp.tool()
+async def android_app_map_list(agent:str,auto_task:bool=True)->dict:
+    """List locally approved and learned structural app maps. Reads on-device historical memory, not live screens. Requires the phone's separate map-sharing toggle. No arbitrary screen text, coordinates or personal content."""
+    return await _app_map_call(agent,"android_map_list",{"label":"Reading learned app catalog"},auto_task)
+
+@mcp.tool()
+async def android_app_map_read(agent:str,package_id:str,auto_task:bool=True)->dict:
+    """Return bounded structural trees for a learned app: state IDs, parent/child node IDs, known native control names, state-local/global support and observed transitions. The target app need not be open. Historical hints only; never click a historical element directly. Requires local map sharing."""
+    if not _map_pkg(package_id):return {"ok":False,"error":"Invalid package ID"}
+    return await _app_map_call(agent,"android_map_read",{"package_id":package_id,"label":"Reading structural app tree"},auto_task)
+
+@mcp.tool()
+async def android_app_map_current(agent:str,package_id:str,auto_task:bool=True)->dict:
+    """Match the actual foreground app to a freshly observed complete structural state, without clicks. Records only approved structural elements. Returns state_id for contextual planning."""
+    if not _map_pkg(package_id):return {"ok":False,"error":"Invalid package ID"}
+    return await _app_map_call(agent,"android_map_current",{"package_id":package_id,"label":"Matching current UI structure"},auto_task)
+
+@mcp.tool()
+async def android_app_map_plan(agent:str,package_id:str,start_state:str,goal_state:str,auto_task:bool=True)->dict:
+    """Compare bounded historical structural routes to a known state ID. Repeated observations improve ranking. Candidate routes are advisory only; no actions. Known benign navigation in supported apps can be explicitly executed using android_app_map_run."""
+    if not _map_pkg(package_id) or not _map_id(start_state) or not _map_id(goal_state):return {"ok":False,"error":"Invalid package or state IDs"}
+    data=await android_app_map_read(agent,package_id,auto_task)
+    if not data.get("ok"):return data
+    return app_map_planner.plan(data,start_state,goal_state)
+
+@mcp.tool()
+async def android_app_map_run(agent:str,package_id:str,start_state:str,goal_state:str,auto_task:bool=True)->dict:
+    """Execute an explicitly authorized benign navigation route from a locally approved app map, max four clicks. Each step validates exact fresh structural state and unique target, then full expected state. Device may reject unsupported apps, ambiguous/candidate edges or changed context. Never retry an accepted/uncertain action; stop immediately on failure. No private inputs or arbitrary UI changes."""
+    if not _map_pkg(package_id) or not _map_id(start_state) or not _map_id(goal_state):return {"ok":False,"error":"Invalid package or state IDs"}
+    if package_id not in {"com.android.chrome","com.chrome.beta","com.chrome.dev","com.chrome.canary","com.android.deskclock","com.google.android.deskclock","com.miui.calculator"}:
+        return {"ok":False,"error":"Structural replay is currently limited to known benign navigation apps"}
+    tid=None;result={"ok":False}
+    if auto_task:
+        opened=await agent_task_start(agent,"Executing guarded structural route")
+        if not opened.get("ok"):return opened
+        tid=opened["task_id"]
+    try:
+        data=await android_app_map_read(agent,package_id,False)
+        if not data.get("ok"):result=data;return result
+        plan=app_map_planner.plan(data,start_state,goal_state,execution_only=True)
+        if not plan.get("ok"):result=plan;return result
+        current=await android_app_map_current(agent,package_id,False)
+        if not current.get("ok") or current.get("state_id")!=start_state:
+            result={"ok":False,"error_code":"MAP_STATE_CHANGED","error":"Current structural state differs from requested start","current":current};return result
+        rows=[]
+        for edge in plan["route"]:
+            step=await _app_map_call(agent,"android_map_step",{"package_id":package_id,"from":edge["from"],"action":edge["action"],"to":edge["to"],"label":"Guarded structural navigation"},False)
+            rows.append(step)
+            if not step.get("ok"):
+                result={"ok":False,"error_code":"MAP_ROUTE_STOPPED","completed_steps":len(rows)-1,"results":rows,"plan":plan};return result
+        result={"ok":True,"completed_steps":len(rows),"results":rows,"plan":plan};return result
+    finally:
+        if tid:
+            closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
+            result["task_closed"]=bool(closed.get("ok"))
 
 @mcp.tool()
 async def android_demo_import(agent:str,package_id:str,auto_task:bool=True)->dict:
