@@ -18,6 +18,7 @@ public final class LearningActivity extends Activity {
     private JSONObject data;
     private final ArrayList<String> keys=new ArrayList<>();
     private boolean loading;
+    private TextView mapSummary;
     private int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
     private GradientDrawable shape(int color,int radius){GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));g.setStroke(dp(1),EDGE);return g;}
     private TextView text(String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
@@ -51,19 +52,16 @@ public final class LearningActivity extends Activity {
         buttons.addView(refresh,new LinearLayout.LayoutParams(0,dp(45),1));LinearLayout.LayoutParams second=new LinearLayout.LayoutParams(0,dp(45),1);second.leftMargin=dp(8);buttons.addView(reset,second);add(root,buttons,14);
         AppMap maps=AppMap.get(this);
         add(root,text("STRUCTURAL APP MEMORY",12,TEAL),6);
-        add(root,text("Automatically learns stable native controls in approved foreground apps. No web pages, chat lists, editable values or coordinates are retained.",13,MUTED),8);
+        add(root,text("Learns safe native navigation in every eligible foreground app automatically. Web pages, chat lists, editable values and coordinates are excluded.",13,MUTED),8);
         Switch automatic=new Switch(this);automatic.setText("Continuous structural learning");automatic.setTextColor(TEXT);automatic.setChecked(maps.enabled());
-        automatic.setOnCheckedChangeListener((v,on)->{
-            if(on&&maps.approved().isEmpty()){v.setChecked(false);chooseMapApps();return;}
-            maps.setEnabled(on);
-        });add(root,automatic,8);
-        Button scope=button("Choose apps to learn");scope.setOnClickListener(v->chooseMapApps());add(root,scope,8);
+        automatic.setOnCheckedChangeListener((v,on)->{maps.setEnabled(on);updateMapSummary();});add(root,automatic,8);
+        mapSummary=text("",13,TEAL);add(root,mapSummary,10);updateMapSummary();
         Switch sharing=new Switch(this);sharing.setText("Share structural maps with enrolled hub");sharing.setTextColor(TEXT);sharing.setChecked(maps.sharing());
-        sharing.setOnCheckedChangeListener((v,on)->maps.setSharing(on));add(root,sharing,8);
+        sharing.setOnCheckedChangeListener((v,on)->{maps.setSharing(on);updateMapSummary();});add(root,sharing,8);
         Button memory=button("Inspect learned app maps");memory.setOnClickListener(v->showMaps());add(root,memory,8);
         Button forget=button("Clear app maps");forget.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Clear structural memory?")
             .setMessage("Deletes all local app trees and observed routes. Does not clear existing server skills.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->maps.clear()).show());add(root,forget,14);
+            .setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{maps.clear();updateMapSummary();}).show());add(root,forget,14);
         add(root,text("APP",11,MUTED),4);apps=new Spinner(this);apps.setBackground(shape(CARD,8));add(root,apps,12);
         add(root,text("METRIC",11,MUTED),4);metric=new Spinner(this);metric.setBackground(shape(CARD,8));
         metric.setAdapter(adapter(Arrays.asList("Batch · per completed step","Browser · per completed page")));add(root,metric,12);
@@ -72,25 +70,12 @@ public final class LearningActivity extends Activity {
         apps.setOnItemSelectedListener(listen);metric.setOnItemSelectedListener(listen);
         load();
     }
-    private void chooseMapApps(){
-        AppMap maps=AppMap.get(this);
-        android.content.pm.PackageManager pm=getPackageManager();
-        Intent launcher=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        TreeMap<String,String> labels=new TreeMap<>();
-        for(android.content.pm.ResolveInfo row:pm.queryIntentActivities(launcher,0)){
-            if(row.activityInfo==null)continue;String pkg=row.activityInfo.packageName;
-            if(AppMap.allowedPackage(pkg)&&!pkg.equals(getPackageName()))labels.put(pkg,appName(pkg)+" · "+pkg);
-        }
-        List<String> packages=new ArrayList<>(labels.keySet());String[] names=new String[packages.size()];boolean[] checked=new boolean[packages.size()];
-        Set<String> approved=maps.approved();
-        for(int i=0;i<packages.size();i++){names[i]=labels.get(packages.get(i));checked[i]=approved.contains(packages.get(i));}
-        new AlertDialog.Builder(this).setTitle("Approve up to 24 apps")
-            .setMultiChoiceItems(names,checked,(d,i,on)->checked[i]=on)
-            .setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w)->{
-                Set<String> chosen=new LinkedHashSet<>();for(int i=0;i<packages.size();i++)if(checked[i])chosen.add(packages.get(i));
-                if(chosen.size()>AppMap.MAX_APPS){Toast.makeText(this,"Select at most 24 apps",Toast.LENGTH_LONG).show();return;}
-                maps.setApproved(chosen);maps.setEnabled(!chosen.isEmpty());recreate();
-            }).show();
+    private void updateMapSummary(){
+        if(mapSummary==null)return;
+        AppMap maps=AppMap.get(this);JSONArray rows=maps.catalog(false).optJSONArray("apps");
+        int states=0,routes=0,n=rows==null?0:rows.length();
+        for(int i=0;i<n;i++){JSONObject a=rows.optJSONObject(i);if(a!=null){states+=a.optInt("states");routes+=a.optInt("transitions");}}
+        mapSummary.setText((maps.enabled()?"AUTO LEARNING":"PAUSED")+"  ·  "+n+" apps  ·  "+states+" states  ·  "+routes+" routes");
     }
     private void showMaps(){
         AppMap maps=AppMap.get(this);JSONArray rows=maps.catalog(false).optJSONArray("apps");
@@ -113,7 +98,7 @@ public final class LearningActivity extends Activity {
         @Override public View getView(int p,View old,android.view.ViewGroup parent){TextView t=(TextView)super.getView(p,old,parent);t.setTextColor(TEXT);t.setPadding(dp(12),dp(10),dp(12),dp(10));return t;}
         @Override public View getDropDownView(int p,View old,android.view.ViewGroup parent){TextView t=(TextView)super.getDropDownView(p,old,parent);t.setTextColor(TEXT);t.setBackgroundColor(CARD);return t;}
     };}
-    @Override protected void onResume(){super.onResume();if(store!=null&&apps!=null)load();}
+    @Override protected void onResume(){super.onResume();if(store!=null&&apps!=null){load();updateMapSummary();}}
     private String appName(String pkg){
         try{return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString();}
         catch(Exception ignored){return pkg;}

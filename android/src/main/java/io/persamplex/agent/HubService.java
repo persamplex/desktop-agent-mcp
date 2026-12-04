@@ -23,6 +23,8 @@ public final class HubService extends Service {
     private volatile WebSocketClient socket;
     private volatile boolean stopped;
     private volatile boolean control;
+    private volatile boolean authenticated;
+    private String controlScope="";
     private static final long CONTROL_HEARTBEAT_MS=150, IDLE_HEARTBEAT_MS=950;
     private boolean started;
     private Thread worker;
@@ -64,6 +66,11 @@ public final class HubService extends Service {
         try {
             URI uri = endpoint(address);
             if (!id(credential).matches("[A-Za-z0-9_-]{1,100}") || key(credential).length!=32) throw new IllegalArgumentException();
+            controlScope=controlScope(uri,credential);
+            SharedPreferences prefs=KeyStorePrefs.prefs(this);
+            control=controlScope.equals(prefs.getString("remote_control_scope",""))&&!controlScope.isEmpty();
+            // Changing the pairing invalidates the remembered authorization.
+            if(!control)prefs.edit().remove("remote_control_scope").apply();
             started = true;
             current = this;
             startForeground(1,notification());
@@ -83,10 +90,24 @@ public final class HubService extends Service {
             .setContentText("Hub session running").setContentIntent(open).setOngoing(true)
             .addAction(new Notification.Action.Builder(null,"Disconnect",stop).build()).build();
     }
+    private static String controlScope(URI uri,String credential) throws Exception {
+        MessageDigest sha=MessageDigest.getInstance("SHA-256");
+        sha.update(Wire.bytes("remote-control-v1\n"+uri.toASCIIString()+"\n"+id(credential)+"\n"));
+        sha.update(key(credential));
+        return Wire.encode(sha.digest());
+    }
     boolean isControl() { return control; }
-    void setControl(boolean enabled) { control = enabled && PhoneAccess.current != null; }
+    void setControl(boolean enabled) {
+        if(enabled && (!authenticated || PhoneAccess.current==null || controlScope.isEmpty()))return;
+        control=enabled;
+        SharedPreferences.Editor edit=KeyStorePrefs.prefs(this).edit();
+        if(enabled)edit.putString("remote_control_scope",controlScope);else edit.remove("remote_control_scope");
+        edit.apply();
+    }
+    void suspendControl(){control=false;KeyStorePrefs.prefs(this).edit().remove("remote_control_scope").apply();}
+    boolean isAuthenticated(){return authenticated&&!stopped;}
     String controlBlocker() {
-        if (stopped) return "session_stopped";
+        if (stopped || !authenticated) return "session_stopped";
         if (PhoneAccess.current == null) return "accessibility_disabled";
         if (!control) return "local_control_disabled";
         if (!getSystemService(PowerManager.class).isInteractive()) return "screen_off";
@@ -228,6 +249,7 @@ public final class HubService extends Service {
     }
     @Override public void onDestroy() {
         stopped = true;
+        authenticated = false;
         control = false;
         if (worker != null) worker.interrupt();
         WebSocketClient live = socket;
@@ -270,6 +292,7 @@ public final class HubService extends Service {
                 live.send(object("proof",Wire.encode(Wire.proof(secret,"client",transcript))).toString());
                 Wire wire = new Wire(secret,transcript);
                 if (!"ready".equals(wire.open(next(messages)).getString("type"))) throw new SecurityException();
+                authenticated=true;
                 delay=1;
                 JSONObject result = null;
                 String preview = null;
@@ -347,7 +370,7 @@ public final class HubService extends Service {
             } catch (InterruptedException interrupted) { return; }
             catch (Exception error) {
                 if (!stopped) transition(error instanceof SecurityException ? "Hub authentication failed" : "Reconnecting in "+delay+"s",0xffff8c9c);
-            } finally { PhoneAccess access=PhoneAccess.current;if(access!=null) access.disconnectLive(this);live.close(); }
+            } finally { authenticated=false; PhoneAccess access=PhoneAccess.current;if(access!=null) access.disconnectLive(this);live.close(); }
             try { Thread.sleep(delay*1000L); } catch (InterruptedException interrupted) { return; }
             delay=Math.min(30,delay*2);
         }

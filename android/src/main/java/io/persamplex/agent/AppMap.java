@@ -15,8 +15,9 @@ final class AppMap {
     private final Context context;
     private final SharedPreferences prefs;
     private final JSONObject apps;
-    private final Set<String> approved;
-    static final int MAX_APPS=24,MAX_STATES=20,MAX_NODES=48,MAX_EDGES=64;
+    private final Map<String,Long> versionCache=new HashMap<>();
+    private long versionCacheAt;
+    static final int MAX_APPS=48,MAX_STATES=20,MAX_NODES=48,MAX_EDGES=64;
     static final long TTL=30L*86400000L;
     // Static UI vocabulary; content is not retained even if it recurs.
     private static final Set<String> NAV=new HashSet<>(Arrays.asList(
@@ -51,7 +52,12 @@ final class AppMap {
     private AppMap(Context c){
         context=c.getApplicationContext();prefs=context.getSharedPreferences("structural_app_map_v1",Context.MODE_PRIVATE);
         context.getSharedPreferences("clock_teaching_v1",Context.MODE_PRIVATE).edit().clear().apply();
-        approved=new HashSet<>(prefs.getStringSet("approved",Collections.emptySet()));
+        // One-time settings migration to automatic structural learning. No
+        // raw screen content, account data, or sensitive branches are added.
+        if(!prefs.getBoolean("automatic_v2",false)){
+            prefs.edit().remove("approved").putBoolean("automatic_v2",true)
+                .putBoolean("enabled",true).putBoolean("sharing",true).apply();
+        }
         JSONObject loaded;try{loaded=new JSONObject(prefs.getString("maps","{}"));}catch(Exception e){loaded=new JSONObject();}apps=loaded;
         prune();
     }
@@ -64,21 +70,13 @@ final class AppMap {
         if(p==null||!p.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")||p.length()>255)return false;
         String s=p.toLowerCase(Locale.ROOT);
         // High-risk categories are denied, even if selected locally.
-        return !(s.contains("systemui")||s.contains("settings")||s.contains("permission")||s.contains("packageinstaller")||s.contains("credential")||s.contains("password")||s.contains("authenticator")||s.contains("bank")||s.contains("wallet")||s.contains("payment")||s.contains("inputmethod")||s.contains("keyboard")||s.contains("launcher")||s.contains("securitycenter")||s.contains("desktopagent")||s.startsWith("io.persamplex.agent"));
+        return !(s.contains("systemui")||s.contains("settings")||s.contains("permission")||s.contains("packageinstaller")||s.contains("credential")||s.contains("password")||s.contains("authenticator")||s.contains("bank")||s.contains("wallet")||s.contains("payment")||s.contains("finance")||s.contains("crypto")||s.contains("health")||s.contains("medical")||s.contains("vpn")||s.contains("auth")||s.contains("inputmethod")||s.contains("keyboard")||s.contains("launcher")||s.contains("securitycenter")||s.contains("desktopagent")||s.startsWith("io.persamplex.agent"));
     }
-    synchronized boolean enabled(){return prefs.getBoolean("enabled",false);}
+    synchronized boolean enabled(){return prefs.getBoolean("enabled",true);}
     synchronized void setEnabled(boolean on){prefs.edit().putBoolean("enabled",on).apply();resetContext();}
-    synchronized boolean sharing(){return prefs.getBoolean("sharing",false);}
+    synchronized boolean sharing(){return prefs.getBoolean("sharing",true);}
     synchronized void setSharing(boolean on){prefs.edit().putBoolean("sharing",on).apply();}
-    synchronized Set<String> approved(){return new HashSet<>(approved);}
-    synchronized boolean eligible(String pkg){return enabled()&&approved.contains(pkg)&&allowedPackage(pkg);}
-    synchronized void setApproved(Set<String> next){
-        Set<String> clean=new HashSet<>();
-        for(String p:next)if(allowedPackage(p)&&clean.size()<MAX_APPS)clean.add(p);
-        for(String p:new ArrayList<>(keys(apps)))if(!clean.contains(p))apps.remove(p);
-        approved.clear();approved.addAll(clean);prefs.edit().putStringSet("approved",new HashSet<>(approved)).apply();
-        resetContext();dirty=true;flush(true);
-    }
+    synchronized boolean eligible(String pkg){return enabled()&&allowedPackage(pkg)&&version(pkg)>=0;}
     synchronized void resetContext(){previousPkg="";previousState="";pendingKey="";pendingFrom="";previousAt=0;pendingAt=0;previousWindow=-1;}
     synchronized void clear(){for(String k:keys(apps))apps.remove(k);resetContext();dirty=true;flush(true);}
     static List<String> keys(JSONObject o){List<String> a=new ArrayList<>();if(o!=null)for(Iterator<String> it=o.keys();it.hasNext();)a.add(it.next());return a;}
@@ -86,11 +84,22 @@ final class AppMap {
     static void put(JSONObject o,String k,Object v){try{o.put(k,v);}catch(JSONException e){throw new IllegalStateException(e);}}
     static int inc(int x){return Math.min(10000,x+1);}
     private static long now(){return System.currentTimeMillis();}
-    private long version(String pkg){try{return context.getPackageManager().getPackageInfo(pkg,0).getLongVersionCode();}catch(Exception e){return -1;}}
+    private long version(String pkg){
+        long t=SystemClock.elapsedRealtime();
+        if(t-versionCacheAt>30000||versionCache.size()>128){versionCache.clear();versionCacheAt=t;}
+        Long cached=versionCache.get(pkg);if(cached!=null)return cached;
+        long v=-1;
+        try{
+            PackageManager pm=context.getPackageManager();
+            // Only launchable installed apps; system/service overlays do not qualify.
+            if(pm.getLaunchIntentForPackage(pkg)!=null)v=pm.getPackageInfo(pkg,0).getLongVersionCode();
+        }catch(Exception ignored){}
+        versionCache.put(pkg,v);return v;
+    }
     private void prune(){
         long n=now();for(String p:keys(apps)){
             JSONObject a=apps.optJSONObject(p);
-            if(a==null||!approved.contains(p)||!allowedPackage(p)||n-a.optLong("stamp")>TTL||a.optLong("stamp")>n+60000||a.optLong("version",-1)!=version(p)){
+            if(a==null||!allowedPackage(p)||version(p)<0||n-a.optLong("stamp")>TTL||a.optLong("stamp")>n+60000||a.optLong("version",-1)!=version(p)){
                 apps.remove(p);dirty=true;continue;
             }
             JSONObject states=obj(a,"states"),edges=obj(a,"edges");
@@ -101,7 +110,7 @@ final class AppMap {
         trim(apps,MAX_APPS);
     }
     private static void trim(JSONObject o,int cap){while(o.length()>cap){String oldest=null;long stamp=Long.MAX_VALUE;for(String k:keys(o)){long t=obj(o,k).optLong("stamp");if(oldest==null||t<stamp){oldest=k;stamp=t;}}if(oldest==null)break;o.remove(oldest);}}
-    synchronized void flush(boolean force){if(!dirty)return;if(!force&&SystemClock.elapsedRealtime()-lastWrite<4000){if(!writer.hasCallbacks(writeLater))writer.postDelayed(writeLater,4000);return;}writer.removeCallbacks(writeLater);lastWrite=SystemClock.elapsedRealtime();prefs.edit().putString("maps",apps.toString()).apply();dirty=false;}
+    synchronized void flush(boolean force){if(!dirty)return;if(!force&&SystemClock.elapsedRealtime()-lastWrite<8000){if(!writer.hasCallbacks(writeLater))writer.postDelayed(writeLater,8000);return;}writer.removeCallbacks(writeLater);lastWrite=SystemClock.elapsedRealtime();prefs.edit().putString("maps",apps.toString()).apply();dirty=false;}
 
     static final class Node {
         final String key,label,role,parent,resource;final boolean click,selected;
@@ -290,7 +299,7 @@ final class AppMap {
         flush(false);return HubService.object("ok",true,"apps",out,"historical_only",true);
     }
     synchronized JSONObject read(String pkg,boolean remote){
-        if(remote&&(!eligible(pkg)||!sharing()))return HubService.object("ok",false,"error_code","MAP_SHARING_DISABLED","error","App map is not locally approved for sharing");
+        if(remote&&(!eligible(pkg)||!sharing()))return HubService.object("ok",false,"error_code","MAP_SHARING_DISABLED","error","Structural learning or sharing is disabled, or this app is excluded");
         prune();JSONObject a=apps.optJSONObject(pkg);if(a==null)return HubService.object("ok",false,"error_code","MAP_NOT_LEARNED","error","No structural observations yet");
         JSONObject states=obj(a,"states"),edges=obj(a,"edges");JSONArray ss=new JSONArray(),ee=new JSONArray();
         // Global presence is reported separately from state-local support:

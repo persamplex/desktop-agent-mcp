@@ -384,6 +384,7 @@ public final class PhoneAccess extends AccessibilityService {
         result.complete(out);
     }
     private long mapLastScan;
+    private String mapLastPackage="";
     private String mapScheduledPackage="";
     private final Runnable mapProbe=()->{
         mapScheduledPackage="";
@@ -398,12 +399,12 @@ public final class PhoneAccess extends AccessibilityService {
         AppMap map=AppMap.get(this);
         if(!map.enabled()||!mapScreenSafe()){map.resetContext();return;}
         long now=SystemClock.elapsedRealtime();
-        if(!force&&now-mapLastScan<1200)return;
-        mapLastScan=now;
         AccessibilityNodeInfo root=getRootInActiveWindow();
         if(root==null){map.resetContext();return;}
         try{
             String pkg=String.valueOf(root.getPackageName());
+            if(!force&&pkg.equals(mapLastPackage)&&now-mapLastScan<900)return;
+            mapLastScan=now;mapLastPackage=pkg;
             if(!map.eligible(pkg)||protectedWindow(root)||hasSensitiveFocus(root)){map.resetContext();return;}
             try(AppMap.Frame frame=AppMap.capture(root,pkg,SystemClock.elapsedRealtime()+180)){
                 map.observe(frame);
@@ -431,7 +432,7 @@ public final class PhoneAccess extends AccessibilityService {
         if(liveBusy)return;
         if(main.hasCallbacks(mapProbe)&&pkg.equals(mapScheduledPackage)&&type!=AccessibilityEvent.TYPE_VIEW_CLICKED)return;
         main.removeCallbacks(mapProbe);mapScheduledPackage=pkg;
-        main.postDelayed(mapProbe,Math.max(300,mapLastScan+1200-SystemClock.elapsedRealtime()));
+        main.postDelayed(mapProbe,pkg.equals(mapLastPackage)?Math.max(220,mapLastScan+900-SystemClock.elapsedRealtime()):220);
     }
     private void mapBeforeClick(AccessibilityNodeInfo root,AccessibilityNodeInfo node,long deadline){
         AppMap map=AppMap.get(this);String pkg=String.valueOf(root.getPackageName());
@@ -524,7 +525,8 @@ public final class PhoneAccess extends AccessibilityService {
             if(mapScreenReceiver!=null){try{unregisterReceiver(mapScreenReceiver);}catch(RuntimeException ignored){}mapScreenReceiver=null;}
             stopLive();atlas.clear();current=null;
             HubService hub=HubService.current;
-            if (hub!=null) hub.setControl(false);
+            if (hub!=null) hub.suspendControl();
+            else KeyStorePrefs.prefs(this).edit().remove("remote_control_scope").apply();
         }
     }
     static JSONObject response(Object... fields) { return HubService.object(fields); }

@@ -82,7 +82,7 @@ public final class MainActivity extends Activity {
         remember=toggle("Remember key",prefs.getBoolean("remember",false));
         remember.setOnCheckedChangeListener((button,checked) -> {
             prefs.edit().putBoolean("remember",checked).apply();
-            if (!checked) prefs.edit().remove("key").apply();
+            if (!checked) { prefs.edit().remove("key").remove("remote_control_scope").apply(); HubService session=HubService.current;if(session!=null)session.setControl(false); }
         });
         add(connection,remember,0);
         autoConnect=toggle("Connect when the app opens",prefs.getBoolean("auto",false));
@@ -101,14 +101,18 @@ public final class MainActivity extends Activity {
         accessButton=button("Open Accessibility settings",false);
         accessButton.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         add(perms,accessButton,5);
-        control=toggle("Allow remote screen control",false);
+        control=toggle("Allow remote screen control",!prefs.getString("remote_control_scope","").isEmpty());
         control.setOnCheckedChangeListener((button,checked) -> {
             if (updating) return;
             HubService session=HubService.current;
-            if (session==null) return;
-            if (!checked) { session.setControl(false); return; }
+            if (!checked) {
+                if(session!=null)session.setControl(false);
+                else prefs.edit().remove("remote_control_scope").apply();
+                sync();return;
+            }
+            if(session==null||!session.isAuthenticated()){sync();return;}
             new AlertDialog.Builder(this).setTitle("Allow this hub to control your screen?")
-                .setMessage("This hub can view your active apps, take screenshots, tap and enter text until you disable control or disconnect.")
+                .setMessage("This enrolled hub can view active apps, take screenshots, tap and enter text while connected and unlocked. Permission is remembered for this exact server and device key until you turn it off. A different pairing requires approval.")
                 .setNegativeButton("Cancel",(d,w) -> sync())
                 .setPositiveButton("Allow",(d,w) -> { if (HubService.current==session) session.setControl(true); sync(); })
                 .setOnCancelListener(d -> sync()).show();
@@ -231,8 +235,9 @@ public final class MainActivity extends Activity {
         setLabel(accessButton,accessible?"Accessibility enabled · Manage":"Open Accessibility settings");
         accessButton.setTextColor(accessible?ENABLED_GREEN:Color.WHITE);
         updating=true;
-        control.setEnabled(running && accessible && (online || session.isControl()));
-        control.setChecked(running && session.isControl());
+        boolean remembered=running?session.isControl():!prefs.getString("remote_control_scope","").isEmpty();
+        control.setEnabled(remembered || (running && accessible && session.isAuthenticated()));
+        control.setChecked(remembered);
         updating=false;
         boolean unrestricted=batteryExempt();
         setLabel(batteryButton,unrestricted?"Battery unrestricted · Manage":"Allow unrestricted battery use");
