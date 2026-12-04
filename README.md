@@ -6,7 +6,7 @@ A self-hosted desktop-control hub for explicitly enrolled, locally authorized de
 
 - [windows](windows/) — Windows client, packaging scripts and tests (v0.24).
 - [server-side](server-side/) — Dockerized WebSocket hub, MCP supervisor, persistent learning and simulation and structural routing (v0.18).
-- [android](android/) — Android client (0.18.0), with Reflex, adaptive learning, Learning Lab and optional floating island.
+- [android](android/) — Android client (0.18.1), with Reflex, adaptive learning, Learning Lab and optional floating island.
 
 ## Engine architecture
 

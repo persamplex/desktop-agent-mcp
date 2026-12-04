@@ -15,6 +15,7 @@ final class AdaptiveStats {
     private boolean dirty;
     private AdaptiveStats(Context c) {
         prefs=c.getApplicationContext().getSharedPreferences(STORE,Context.MODE_PRIVATE);
+        if(!prefs.getBoolean("default_181",false))prefs.edit().putBoolean("default_181",true).putBoolean("enabled",true).apply();
         try { apps=new JSONObject(prefs.getString("apps","{}")); }
         catch(Exception e){apps=new JSONObject();}
     }

@@ -18,6 +18,7 @@ public final class LearningActivity extends Activity {
     private JSONObject data;
     private final ArrayList<String> keys=new ArrayList<>();
     private boolean loading;
+    private boolean firstResume=true;
     private TextView mapSummary;
     private int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
     private GradientDrawable shape(int color,int radius){GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));g.setStroke(dp(1),EDGE);return g;}
@@ -26,7 +27,7 @@ public final class LearningActivity extends Activity {
     private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
     private LinearLayout panel(){LinearLayout l=column();l.setBackground(shape(CARD,14));l.setPadding(dp(15),dp(14),dp(15),dp(14));add(body,l,12);return l;}
     private void heading(LinearLayout p,String s){TextView t=text(s,16,TEXT);t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);add(p,t,7);}
-    private Button button(String s){Button b=new Button(this);b.setText(s);b.setTextColor(TEXT);b.setAllCaps(false);b.setBackground(shape(CARD,9));return b;}
+    private Button button(String s){Button b=new Button(this);b.setText(s);b.setTextColor(TEXT);b.setAllCaps(false);b.setMinHeight(dp(44));b.setBackground(UiMotion.ripple(shape(CARD,12),0x3376e3bd));return b;}
     @Override public void onCreate(Bundle state){
         super.onCreate(state);store=AdaptiveStats.get(this);
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -45,7 +46,7 @@ public final class LearningActivity extends Activity {
         learning.setOnCheckedChangeListener((b,on)->{store.setEnabled(on);render();});add(root,learning,8);
         LinearLayout buttons=new LinearLayout(this);
         Button refresh=button("Refresh"),reset=button("Clear statistics");
-        refresh.setOnClickListener(v->load());
+        refresh.setOnClickListener(v->{load();updateMapSummary();UiMotion.enter(body);});
         reset.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Clear local learning statistics?")
             .setMessage("This removes indexer preferences and chart history on this device. Server skills are not affected.")
             .setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{store.clear();load();}).show());
@@ -66,9 +67,9 @@ public final class LearningActivity extends Activity {
         add(root,text("METRIC",11,MUTED),4);metric=new Spinner(this);metric.setBackground(shape(CARD,8));
         metric.setAdapter(adapter(Arrays.asList("Batch · per completed step","Browser · per completed page")));add(root,metric,12);
         body=column();add(root,body,0);
-        AdapterView.OnItemSelectedListener listen=new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int i,long id){if(!loading)render();}public void onNothingSelected(AdapterView<?> p){}};
+        AdapterView.OnItemSelectedListener listen=new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int i,long id){if(!loading){render();UiMotion.enter(body);}}public void onNothingSelected(AdapterView<?> p){}};
         apps.setOnItemSelectedListener(listen);metric.setOnItemSelectedListener(listen);
-        load();
+        load();UiMotion.enter(root);
     }
     private void updateMapSummary(){
         if(mapSummary==null)return;
@@ -98,7 +99,7 @@ public final class LearningActivity extends Activity {
         @Override public View getView(int p,View old,android.view.ViewGroup parent){TextView t=(TextView)super.getView(p,old,parent);t.setTextColor(TEXT);t.setPadding(dp(12),dp(10),dp(12),dp(10));return t;}
         @Override public View getDropDownView(int p,View old,android.view.ViewGroup parent){TextView t=(TextView)super.getDropDownView(p,old,parent);t.setTextColor(TEXT);t.setBackgroundColor(CARD);return t;}
     };}
-    @Override protected void onResume(){super.onResume();if(store!=null&&apps!=null){load();updateMapSummary();}}
+    @Override protected void onResume(){super.onResume();if(firstResume){firstResume=false;return;}if(store!=null&&apps!=null){load();updateMapSummary();}}
     private String appName(String pkg){
         try{return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString();}
         catch(Exception ignored){return pkg;}
@@ -132,7 +133,7 @@ public final class LearningActivity extends Activity {
             for(int i=h.length()-3;i<h.length();i++)recent+=h.optLong(i)/3.0;
             double change=100*(baseline-recent)/Math.max(1,baseline);
             String delta=String.format(Locale.ROOT,"%+.1f%%",change);
-            TextView t=text(delta+(change>=0?" lower latency":" change in speed"),24,change>=0?TEAL:AMBER);t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);add(overview,t,5);
+            TextView t=text(delta+(change>=0?" lower latency":" latency improvement (negative)"),24,change>=0?TEAL:AMBER);t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);add(overview,t,5);
             add(overview,text("First 3 vs latest 3 successful samples. Workloads may differ.",12,MUTED),0);
         }else add(overview,text("Trend comparison needs 6 successful samples. Recorded: "+n,12,MUTED),0);
         LinearLayout trend=panel();heading(trend,"Execution latency");

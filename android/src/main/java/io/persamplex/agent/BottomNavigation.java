@@ -36,7 +36,7 @@ final class BottomNavigation extends LinearLayout {
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         item.setContentDescription(title);item.setSelected(active);item.setFocusable(true);
-        item.setOnClickListener(v->action.run());return item;
+        item.setOnClickListener(v->{if(!active)action.run();});return item;
     }
     private static final class Glyph extends View{
         final boolean chart;final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);

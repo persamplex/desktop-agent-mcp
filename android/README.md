@@ -85,3 +85,6 @@ Learning Lab includes a 60-second, opt-in clock-tab demonstration. Review and ap
 
 ### 0.18.0 — continuous structural memory
 Replaces Teach a clock route with Learning Lab app approval, continuous foreground learning and independent sharing controls. Maps contain bounded native structural trees, state-local/context/global support and observed submenu edges; no raw labels, coordinates, web or conversation content. See [architecture](../ARCHITECTURE.md). Maps may be incomplete on custom UIs. Approved apps must be selected locally once.
+
+### 0.18.1 — automatic memory and remembered authorization
+Adaptive learning, filtered foreground structural learning and on-demand map sharing default to on. No app picker; sensitive/protected branches and ineligible apps remain excluded. Local switches can still be disabled and remain saved. App map capacity is 48 apps. An explicitly approved screen-control grant is remembered for the exact authenticated endpoint and device key; another pairing, local revocation or Accessibility revocation invalidates it. Existing 0.18.0 grants need one fresh confirmation. The UI adds lightweight motion/ripples and improves scheduling; live speed and coverage require device testing. No server update is required.

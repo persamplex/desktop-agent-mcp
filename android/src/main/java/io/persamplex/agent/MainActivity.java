@@ -31,7 +31,7 @@ public final class MainActivity extends Activity {
     private Island mascot;
     private boolean updating, didAutoConnect;
     private final Runnable tick=new Runnable() {
-        @Override public void run() { sync(); ui.postDelayed(this,250); }
+        @Override public void run() { sync(); ui.postDelayed(this,500); }
     };
 
     int dp(float value) { return Math.round(value*getResources().getDisplayMetrics().density); }
@@ -148,6 +148,7 @@ public final class MainActivity extends Activity {
         last=label("Last activity: None",12,MUTED);
         add(content,last,0);
         content.requestFocus();
+        UiMotion.enter(content);
     }
     private void begin(boolean automatic) {
         String address=url.getText().toString().trim(), credential=key.getText().toString().trim();
@@ -210,7 +211,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         if (HubService.current!=null) HubService.current.refreshOverlay();
         sync();
-        ui.postDelayed(tick,250);
+        ui.removeCallbacks(tick);ui.postDelayed(tick,500);
         if (!didAutoConnect) {
             didAutoConnect=true;
             if (autoConnect.isChecked() && HubService.current==null) begin(true);
@@ -226,10 +227,8 @@ public final class MainActivity extends Activity {
         boolean online=state.startsWith("Connected");
         int paint=online ? 0xff57e5b3 : state.startsWith("Connecting") ? 0xffa5b1ff :
             state.equals("Offline") ? MUTED : 0xffff8c9c;
-        status.setTextColor(paint);
-        mascot.tint=paint;
-        mascot.eyeTint=paint;
-        mascot.online=online;
+        if(status.getCurrentTextColor()!=paint)status.setTextColor(paint);
+        if(mascot.tint!=paint || mascot.online!=online){mascot.tint=paint;mascot.eyeTint=paint;mascot.online=online;mascot.invalidate();}
         setLabel(connect,running?"Disconnect":"Connect");
         url.setEnabled(!running); key.setEnabled(!running);
         setLabel(accessButton,accessible?"Accessibility enabled · Manage":"Open Accessibility settings");
@@ -290,14 +289,14 @@ public final class MainActivity extends Activity {
     private Button button(String text,boolean primary) {
         Button out=new Button(this);
         out.setText(text); out.setAllCaps(false); out.setTextColor(Color.WHITE);
-        out.setMinHeight(dp(45)); out.setBackground(shape(primary?ACCENT:PAGE,8,!primary));
+        out.setMinHeight(dp(45)); out.setBackground(UiMotion.ripple(shape(primary?ACCENT:PAGE,12,!primary),0x38ffffff));
         return out;
     }
     private LinearLayout card() {
         LinearLayout out=new LinearLayout(this);
         out.setOrientation(LinearLayout.VERTICAL);
         out.setPadding(dp(13),dp(12),dp(13),dp(12));
-        out.setBackground(shape(CARD,11,true));
+        out.setBackground(shape(CARD,15,true));
         add(content,out,12);
         return out;
     }

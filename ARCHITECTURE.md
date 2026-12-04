@@ -1,6 +1,6 @@
 # Architecture · Desktop Agent Hub / Reflex
 
-Current release family: Android **0.18.0**, Windows **0.24**, server structural map update **0.18**. Versions identify this implementation, not a standardized benchmark.
+Current release family: Android **0.18.1**, Windows **0.24**, server structural map update **0.18**. Versions identify this implementation, not a standardized benchmark.
 
 ## End-to-end data flow
 
@@ -69,14 +69,14 @@ The graph nodes are **exact visible markers and selected flags**, not complete m
 
 ## Continuous structural memory (0.18)
 
-Local setup: in Learning Lab, choose up to 24 apps and enable continuous structural learning. Separately enable sharing only if the enrolled hub should be able to read these maps. Defaults are off. No repeated manual teaching session is required. Observations are event-driven, foreground-only, unlocked-screen-only and bounded; no periodic background polling. Known native controls may be learned during manual use or agent navigation. The old clock-teaching interface is removed; legacy local teaching preferences are cleared, not migrated.
+Local setup (0.18.1): continuous structural learning, adaptive resolver learning and on-demand map sharing are enabled by default, including a one-time migration from 0.18.0. No app picker is required. Only eligible launchable apps and conservative native UI controls are observed; package and sensitive-content filters still apply. The local switches remain revocable and their changes persist. An authenticated, locally authorized hub task is still required for map export. No repeated manual teaching session is required. Observations are event-driven, foreground-only, unlocked-screen-only and bounded; no periodic background polling. Known native controls may be learned during manual use or agent navigation. The old clock-teaching interface is removed; legacy local teaching preferences are cleared, not migrated.
 
 Each app/version has exact structural states, parent/child IDs, a coarse context family and action-to-state edges. A node ID depends on fixed-vocabulary semantic label, native role, recognized static resource identity and structural ancestors, not a screen coordinate or ordinal position. Unrecognized IDs and arbitrary labels are discarded. WebView/compositor, scrollable content, message/feed/list, account, editable and sensitive subtrees are excluded before storing; exact recognized Chrome native menu containers are exceptions. Unknown/custom UIs may yield incomplete or empty maps. Generic labels and resource filters are conservative heuristics, not a guarantee of sensitivity classification.
 
 - Capture at most 360 visited nodes, depth 20, 48 retained nodes; incomplete or ambiguous-parent frames are not learned. Repeated state visits or observations spaced at least 15 seconds apart increase support; a content-event storm does not count as many visits.
 - State-local support and context-family support use smoothed counts. A menu-only control is not penalized merely for being absent from the main toolbar. Controls varying between similar context states have lower support. Global support is separate descriptive evidence. Exact state identities remain strict for action guards.
 - Transitions require a uniquely matched known action in the last observed same-window state followed by a different same-app state within four seconds. This is observation, not proof of cause. Stale click associations are discarded; screen off or context loss resets transient associations. Observed outcomes and confirmed replay successes/failures are separate. Contradictory outcomes block replay.
-- App maps are private local preferences, at most 24 apps, 20 states per app, 48 nodes per state and 64 edges per app, with 30-day expiry and invalidation on app version change. Removing an approved app removes its map. Clear all maps or disable learning and sharing in Learning Lab. The graph is not uploaded automatically; the existing hub's action-result queue transiently transports it only on an explicitly authorized request.
+- App maps are private local preferences, at most 48 apps, 20 states per app, 48 nodes per state and 64 edges per app, with 30-day expiry and invalidation on app version change. Uninstalled/excluded apps are removed during pruning. App version lookups are cached for at most 30 seconds; exact replay guards remain mandatory. Clear all maps or disable learning and sharing in Learning Lab. The graph is not uploaded automatically; the existing hub's action-result queue transiently transports it only on an explicitly authorized request.
 
 ### MCP workflow
 
@@ -96,6 +96,14 @@ This feature does not replace Reflex/Atlas or the existing verified-skill graph.
 - Local metrics: private preferences, 24 apps and up to 40 recent successful samples per metric. No text values/URLs/screenshots stored. Disable/clear via UI.
 - App maps: locally approved native structural observations and aggregate transition evidence, separate from verified recipes. Local sharing is independently revocable. Legacy 0.17 server demo hints remain subject to existing expiry/clear rules.
 - No extra AI API, local neural model, background autonomous actions, or permission bypass is introduced. Existing protected windows, screen-lock and permission checks remain in force.
+
+## Remembered screen-control permission (0.18.1)
+
+Remote screen control still starts off for a new pairing. After local confirmation against an authenticated connection, a private SHA-256 scope bound to the exact endpoint, device identifier and key remembers approval across activity/service restarts. A different pairing clears the saved grant. The switch can be turned off even when disconnected; forgetting the key or revoking Accessibility clears the grant. Disconnect stops control, and reconnect requires authentication; lock/off and protected-window checks still apply. Auto-connect and key storage are independent settings. Previously unsaved 0.18.0 grants require a new local confirmation once. No authentication or OS permission bypass is introduced.
+
+## UI and scheduling (0.18.1)
+
+One-time page entry transitions and ripple feedback respect reduced motion. Learning Lab shows real map counts, eliminates the app picker, and avoids duplicate initial loading. Home polls status every 500 ms rather than 250 ms. Structural scan scheduling favors app switches (220 ms debounce), throttles same-app scans to 900 ms and batches map persistence. These are engineering changes, not a measured speedup.
 
 ## Testing
 
