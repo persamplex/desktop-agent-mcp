@@ -328,8 +328,8 @@ class Engine:
             call_args = {"ref_id": ref, "timeout_ms": ms}
             if operation == "native_type":
                 content = args.get("text", "")
-                if not isinstance(content, str) or not 1 <= len(content) <= 500 or any(ord(c) < 32 for c in content):
-                    return {"ok": False, "error": "Expected 1-500 characters of literal single-line text"}
+                if not isinstance(content, str) or not 1 <= len(content) <= 16000 or any(ord(c) < 32 and c not in '\n\r\t' for c in content):
+                    return {"ok": False, "error": "Expected 1-16000 characters of literal text"}
                 current,error=self.type_preflight(owner,ref,deadline,permitted)
                 if error: return bounded(error)
                 call_args["ref_id"]=current
