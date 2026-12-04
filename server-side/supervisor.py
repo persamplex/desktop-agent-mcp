@@ -328,10 +328,11 @@ async def agent_focus_ref(agent:str,ref_id:str,window_id:str='',inspect_after:bo
     return await native_action(agent,'native_focus',{'ref_id':ref_id,'window_id':window_id[:100],'inspect_after':inspect_after,'label':'Focus element'})
 
 @mcp.tool()
-async def agent_select_ref(agent:str,ref_id:str,window_id:str='',inspect_after:bool=True)->dict:
-    """Select a fresh Windows accessibility element. Requires native engine support and local permission; returns a fresh snapshot."""
+async def agent_select_ref(agent:str,ref_id:str,value:str,window_id:str='',inspect_after:bool=True)->dict:
+    """Select an observed option by its name or value in a Windows list or dropdown; returns a fresh snapshot."""
     if not re.fullmatch(r'@s[a-zA-Z0-9_-]+:e[0-9]+',ref_id) or not window_id: return {'ok':False,'error':'Supply a fresh qualified ref and exact window ID'}
-    return await native_action(agent,'native_select',{'ref_id':ref_id,'window_id':window_id[:100],'inspect_after':inspect_after,'label':'Select element'})
+    if not 1<=len(value)<=500 or any(ord(c)<32 for c in value): return {'ok':False,'error':'Supply an observed option name or value'}
+    return await native_action(agent,'native_select',{'ref_id':ref_id,'value':value,'window_id':window_id[:100],'inspect_after':inspect_after,'label':'Select element'})
 
 @mcp.tool()
 async def agent_select_all(agent:str,ref_id:str,window_id:str='',inspect_after:bool=True)->dict:
