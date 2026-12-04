@@ -67,3 +67,6 @@ Chrome live scanning starts with a 180 ms budget, then expands bounded idle pass
 
 ### 0.14.0 — Reflex V10
 Selected-state guards and newly observed postcondition evidence for bounded Reflex plans. No replay from historical selectors alone. Automatic skill training is limited to verified benign navigation controls on supported apps; typed search parameters are not retained.
+
+### 0.14.1 stabilization
+Focused-editor strict type selector (`@focused_editor`) resolves only the current enabled, visible, non-sensitive input focus. The same accessibility node must expose the exact requested value after dispatch. No automatic retry of dispatched inputs. Type values are not persisted in skills.

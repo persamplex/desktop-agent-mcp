@@ -657,6 +657,10 @@ async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],in
     if error is not None: return error
     if any(x.require_selected or x.expect_selected for x in steps) and not device["info"].get("android_skills_v10"):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Selected-state guards require Android 0.14"}
+    if any(x.label=="@focused_editor" or x.require_visible=="@focused_editor" for x in steps) and not device["info"].get("android_stable_v11"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Focused editor selector requires Android 0.14.1"}
+    if any(x.label=="@focused_editor" and (x.op!="type" or not strict_chain or x.text!=x.expect or x.expect_selected) for x in steps):
+        return {"ok":False,"error":"Focused editor requires strict type with matching value verification"}
     if any((x.require_selected and not x.require_visible) or (x.expect_selected and not x.expect) for x in steps):
         return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Selected-state guard requires a label"}
     if strict_chain and not device["info"].get("android_reflex_v4"):
@@ -747,12 +751,30 @@ async def android_skill_run(agent:str,package_id:str,start:str,goal:str,start_se
             if row.get("text")=="$value":row["text"]=value;row["expect"]=value
             steps.append(AndroidBatchStep.model_validate(row))
     t0=time.monotonic()
-    result=await android_reflex_chain(agent,package_id,steps,inspect_after,auto_task,True,True)
+    # Keep one task open through replay and recording. Never retry a dispatched
+    # action. Replay evidence is valid only for the exact saved recipe.
+    tid=None
+    if auto_task:
+        opened=await agent_task_start(agent,"Running verified skill")
+        if not opened.get("ok"):return opened
+        tid=opened["task_id"]
+    result={"ok":False}
+    try:
+        result=await android_reflex_chain(agent,package_id,steps,inspect_after,False,True,False)
+        if result.get("ok"):
+            recipe=ui_skills.safe_recipe(package_id,[x.model_dump() for x in steps])
+            with _remote.db() as c:
+                if c.execute("SELECT 1 FROM task_sessions WHERE agent=? AND expires>?",(device["id"],time.time())).fetchone():
+                    result["learned_skill_id"]=ui_skills.train(c,device["id"],package_id,recipe,result,(time.monotonic()-t0)*1000,replay_ids=[x["skill_id"] for x in route])
+        else:
+            with _remote.db() as c:ui_skills.mark_failure(c,device["id"],package_id,route,result)
+    finally:
+        if tid:
+            closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
+            result["task_closed"]=bool(closed.get("ok"))
     result["skill_route"]=[x["skill_id"] for x in route]
     result["predicted_ms"]=plan["estimated_ms"]
     result["skill_total_ms"]=round((time.monotonic()-t0)*1000,1)
-    if not result.get("ok"):
-        with _remote.db() as c:ui_skills.mark_failure(c,device["id"],package_id,route,result)
     return result
 
 def workflow_table(db):

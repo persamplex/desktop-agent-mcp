@@ -36,6 +36,7 @@ public final class PhoneAccess extends AccessibilityService {
         activeReflexStep=index; activeReflexOp=op; activeReflexStart=started;
         activeReflexAttempts=0; activeReflexRecoveries=0; activeReflexDispatched=false;
         activeLearnKey="";activeLearnBefore="unknown";activeTransitionBefore="unknown";
+        clearTypeTarget();
     }
     private JSONObject reflexTiming(long search,long attempts,long verify) {
         return response("search_and_action_ms",search,"attempts",attempts,
@@ -86,6 +87,7 @@ public final class PhoneAccess extends AccessibilityService {
     private long liveUntil,liveLastCapture,liveSequence,liveScheduledAt;
     private boolean liveBusy,liveLearn;
     private String activeLearnKey="",activeLearnBefore="unknown",activeTransitionBefore="unknown";
+    private AccessibilityNodeInfo activeTypeTarget;
     private int liveDeepPass;
     private final Map<String,String> liveScoreKeys=new HashMap<>();
     private final UiAtlas atlas=new UiAtlas();
@@ -433,7 +435,7 @@ public final class PhoneAccess extends AccessibilityService {
             result.complete(out);
         } catch (ExecutionException failure) { out=error("Android could not complete this action"); }
         liveFrame=null;
-        main.post(() -> {liveBusy=false;if (!liveId.isEmpty()) {liveState("changing");scheduleLive(0);}});
+        main.post(() -> {clearTypeTarget();liveBusy=false;if (!liveId.isEmpty()) {liveState("changing");scheduleLive(0);}});
         try { out.put("device_timing",response("total_ms",SystemClock.elapsedRealtime()-started,
             "ui_queue_ms",uiStarted[0]==0?-1:uiStarted[0]-started,
             "event_wakes",Math.max(0,uiWakeCount-wakes[0]))); } catch (JSONException ignored) {}
@@ -1177,6 +1179,7 @@ public final class PhoneAccess extends AccessibilityService {
                 (scrolling && !expect.isEmpty()) ||
                 step.optString("require_visible").length()>150 || step.optString("skip_if_visible").length()>150 ||
                 step.optString("abort_if_visible").length()>150 ||
+                ("@focused_editor".equals(label) && (!"type".equals(op) || !strictReflex || !value.equals(expect) || step.optBoolean("expect_selected",false))) ||
                 (strictReflex && (op.equals("click") || op.equals("type")) && expect.trim().isEmpty()) ||
                 (!strictReflex && (!step.optString("require_visible").isEmpty() || !step.optString("skip_if_visible").isEmpty() || !step.optString("abort_if_visible").isEmpty())) ||
                 step.optInt("wait_ms",1800)<100 || step.optInt("wait_ms",1800)>4000 ||
@@ -1194,7 +1197,17 @@ public final class PhoneAccess extends AccessibilityService {
             normalized(cap(node.getText(),1000)).equals(term) ||
             (node.isEditable() && normalized(cap(node.getHintText(),240)).equals(term));
     }
+    private void clearTypeTarget() {
+        if(activeTypeTarget!=null){activeTypeTarget.recycle();activeTypeTarget=null;}
+    }
+    private boolean isFocusedField(AccessibilityNodeInfo node,int windowId) {
+        if(node==null || node.getWindowId()!=windowId || sensitive(node) ||
+            !node.isVisibleToUser() || !node.isEnabled() || !node.isEditable() || !node.isFocused())return false;
+        Rect b=new Rect();node.getBoundsInScreen(b);return !b.isEmpty();
+    }
     private boolean eligibleExact(AccessibilityNodeInfo node,int windowId,String term,String op) {
+        if("@focused_editor".equals(term))
+            return ("type".equals(op)||"wait".equals(op)) && isFocusedField(node,windowId);
         if (node.getWindowId()!=windowId || sensitive(node) ||
             !node.isVisibleToUser() || !node.isEnabled()) return false;
         Rect b=new Rect(); node.getBoundsInScreen(b);
@@ -1219,6 +1232,15 @@ public final class PhoneAccess extends AccessibilityService {
         String term=normalized(wanted);
         ExactSearch search=new ExactSearch();
         boolean chrome=foreground(root).startsWith("com.android.chrome");
+        if("@focused_editor".equals(term)) {
+            search.source="focused_editor";
+            AccessibilityNodeInfo node=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if(node!=null) {
+                if(eligibleExact(node,root.getWindowId(),term,op))search.nodes.add(node);
+                else node.recycle();
+            }
+            return search;
+        }
         // Preserve the cheap native search for ordinary Android apps. Chrome
         // often returns no virtual web nodes from findAccessibilityNodeInfosByText.
         if (!chrome) {
@@ -1284,6 +1306,7 @@ public final class PhoneAccess extends AccessibilityService {
     }
     private void finishBatch(HubService session,String pkg,JSONArray results,boolean inspect,
                              CompletableFuture<JSONObject> result,boolean ok,String reason) {
+        clearTypeTarget();
         if (result.isDone()) return;
         int completed=results.length();
         if (strictReflex && !ok && activeReflexStep>0) completed=Math.min(completed,activeReflexStep-1);
@@ -1477,8 +1500,10 @@ public final class PhoneAccess extends AccessibilityService {
                     }
                     if (fresh && !result.isDone() && SystemClock.elapsedRealtime()<Math.min(until,expires-1100)) {
                         if(step.optBoolean("learn_transition",false) && !expect.isEmpty()) {
-                            activeTransitionBefore=learnProbe(root,expect,step.optBoolean("expect_selected",false),
-                                Math.min(until,SystemClock.elapsedRealtime()+250));
+                            activeTransitionBefore=op.equals("type") && expect.equals(step.optString("text"))?
+                                (expect.equals(String.valueOf(node.getText()))?"present":"absent"):
+                                learnProbe(root,expect,step.optBoolean("expect_selected",false),
+                                Math.min(until,SystemClock.elapsedRealtime()+400));
                             if(!node.refresh() || !eligibleExact(node,root.getWindowId(),normalized(wanted),op) ||
                                 !sameForeground(root) || !session.authorized() || result.isDone() ||
                                 SystemClock.elapsedRealtime()>=Math.min(until,expires-1100)) {
@@ -1499,7 +1524,12 @@ public final class PhoneAccess extends AccessibilityService {
                             if (dispatchSafeTap(session,root,node,result,Math.min(until,expires-1200),
                                 () -> afterBatchDispatch(session,pkg,steps,i,results,inspect,result,expires,stepStarted,attempts,"verified_coordinate"),
                                 () -> finishBatch(session,pkg,results,inspect,result,false,"Coordinate gesture cancelled; not retried"))) return;
-                        } else accepted=op.equals("click")?node.performAction(AccessibilityNodeInfo.ACTION_CLICK):setText(node,step.optString("text"));
+                        } else {
+                            if(op.equals("type") && expect.equals(step.optString("text"))) {
+                                clearTypeTarget();activeTypeTarget=AccessibilityNodeInfo.obtain(node);
+                            }
+                            accepted=op.equals("click")?node.performAction(AccessibilityNodeInfo.ACTION_CLICK):setText(node,step.optString("text"));
+                        }
                         invalidateRefs();
                     } else if (!fresh) { recoverable=true; }
                 }
@@ -1554,8 +1584,18 @@ public final class PhoneAccess extends AccessibilityService {
             if (!guard.equals("ok")) {
                 results.put(row); finishBatch(session,pkg,results,false,result,false,guard); return;
             }
-            ExactSearch search=exactNodes(root,expect,steps.optJSONObject(i).optBoolean("expect_selected",false)?"selected":"wait",Math.min(until,expires-1200));
-            try { verified=!search.nodes.isEmpty();verificationIncomplete=search.incomplete; } finally { recycleNodes(search.nodes); }
+            if(activeTypeTarget!=null) {
+                AccessibilityNodeInfo focus=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                try {
+                    if(focus!=null && focus.equals(activeTypeTarget) && focus.refresh() &&
+                        isFocusedField(focus,root.getWindowId())) {
+                        verified=expect.equals(String.valueOf(focus.getText()));verificationIncomplete=false;
+                    }
+                }finally{if(focus!=null)focus.recycle();}
+            } else {
+                ExactSearch search=exactNodes(root,expect,steps.optJSONObject(i).optBoolean("expect_selected",false)?"selected":"wait",Math.min(until,expires-1200));
+                try { verified=!search.nodes.isEmpty();verificationIncomplete=search.incomplete; } finally { recycleNodes(search.nodes); }
+            }
         } catch (RuntimeException failure) {
             results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; verification failed"); return;
         } finally { if (root!=null) root.recycle(); }

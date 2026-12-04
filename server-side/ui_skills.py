@@ -20,16 +20,16 @@ def safe_recipe(pkg,steps):
   op=s.get("op")
   if op not in ("click","type","wait"):return None
   label=s.get("label","");expected=s.get("expect","")
-  if norm(label) not in allowed:return None
+  if norm(label) not in allowed and not (op=="type" and norm(label)=="@focused_editor"):return None
   if s.get("skip_if_visible") or s.get("abort_if_visible"):return None
   guard=s.get("require_visible","")
-  if guard and norm(guard) not in allowed:return None
+  if guard and norm(guard) not in allowed and not (op=="type" and norm(guard)=="@focused_editor"):return None
   if op=="wait" and (expected or s.get("text")):return None
   if op=="click" and (not expected or norm(expected) not in allowed or s.get("text")):return None
   if op=="type":
    # Only explicit, observed search fields; typed value becomes a parameter,
    # and the expected marker must equal the supplied value. No history of it.
-   if norm(label) not in {"search","search or type web address","search for country or city"} or not s.get("text") or expected!=s["text"] or s.get("expect_selected"):return None
+   if norm(label) not in {"search","search or type web address","search for country or city","@focused_editor"} or not s.get("text") or expected!=s["text"] or s.get("expect_selected"):return None
    params+=1
    if params>1 or i!=len(steps)-1:return None
   row={k:s[k] for k in ("op","label","expect","wait_ms","require_visible","require_selected","expect_selected") if k in s}
@@ -43,13 +43,23 @@ def safe_recipe(pkg,steps):
  dst=marker(last.get("expect") or last["label"],last.get("expect_selected",False))
  if src==dst and not params:return None
  return clean,params,src,dst
-def train(c,agent,pkg,recipe,result,elapsed):
+def train(c,agent,pkg,recipe,result,elapsed,*,replay_ids=None):
  if not recipe or not result.get("ok"):return None
  steps,params,src,dst=recipe;rows=result.get("results",[])
  if len(rows)!=len(steps) or result.get("completed_steps")!=len(steps):return None
+ # Fresh recipes require genuinely new postcondition evidence. Replays
+ # may instead rely on the exact previously learned guarded sequence.
+ replay=bool(replay_ids)
+ if replay:
+  expected=[]
+  for ident in replay_ids:
+   old=c.execute("SELECT steps FROM learning.skills WHERE agent=? AND package=? AND id=?",(agent,pkg,ident)).fetchone()
+   if not old:return None
+   expected.extend(json.loads(old[0]))
+  if expected!=steps:return None
  for step,row in zip(steps,rows):
   if not row.get("verified") or row.get("skipped"):return None
-  if step["op"] in ("click","type") and not(row.get("action_accepted") and row.get("transition_verified")):return None
+  if step["op"] in ("click","type") and not(row.get("action_accepted") and (row.get("transition_verified") or replay)):return None
  raw=json.dumps(steps,ensure_ascii=False,separators=(",",":"),sort_keys=True)
  ident=hashlib.sha256((pkg+"|"+raw).encode()).hexdigest()[:24]
  c.execute("INSERT INTO learning.skills VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(agent,package,id) DO UPDATE SET good=min(100000,good+1),mean_ms=0.8*mean_ms+0.2*excluded.mean_ms,stamp=excluded.stamp",(agent,pkg,ident,src,dst,raw,params,1,0,max(1,min(10000,elapsed)),time.time()))
