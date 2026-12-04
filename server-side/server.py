@@ -114,13 +114,14 @@ async def agent(ws:WebSocket):
                 reply['fast_dispatch']=True
                 if not reply.get('remote_job') and not reply.get('preview_job') and not reply.get('activity'):
                     start=time.monotonic()
-                    try: await asyncio.wait_for(event.wait(),.9)
+                    try: await asyncio.wait_for(event.wait(),.18 if reply.get('live_ui') else .9)
                     except asyncio.TimeoutError: pass
                     reply['server_wait_ms']=int((time.monotonic()-start)*1000)
                     with database() as db:
                         if not db.execute("SELECT 1 FROM agents WHERE id=? AND revoked=0",(aid,)).fetchone(): break
                     if event.is_set():
                         reply.pop('task_session',None)
+                        reply.pop('live_ui',None)
                         remote_actions.heartbeat(aid,{'info':info},reply)
             await asyncio.wait_for(ws.send_text(channel.seal(reply)),3)
     except (Exception, WebSocketDisconnect):
@@ -128,6 +129,7 @@ async def agent(ws:WebSocket):
     finally:
         if aid in active and active[aid]['token'] is token:
             active.pop(aid,None)
+            remote_actions.live_disconnect(aid)
             with database() as db: db.execute('DELETE FROM presence WHERE id=?',(aid,))
         try: await ws.close()
         except Exception: pass

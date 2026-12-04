@@ -78,6 +78,177 @@ public final class PhoneAccess extends AccessibilityService {
         refs.put(ref,new Target(window,sig,stableIdentity(node),path));
         return ref;
     }
+    // Live observations own a separate map; normal snapshot refs are untouched.
+    private volatile JSONObject liveFrame;
+    private String liveId="",livePackage="";
+    private HubService liveSession;
+    private long liveUntil,liveLastCapture,liveSequence;
+    private boolean liveBusy;
+    private final Map<String,Target> liveTargets=new HashMap<>();
+    private final Runnable liveCapture=this::captureLive;
+    JSONObject liveFrame() { return liveFrame; }
+    void configureLive(HubService session,JSONObject config,long ping) {
+        main.post(() -> {
+            String id=config==null?"":config.optString("id");
+            String pkg=config==null?"":config.optString("package_id");
+            long remaining=config==null?0:Math.max(0,config.optLong("remaining_ms")-ping);
+            if (session!=HubService.current || !session.authorized() || remaining==0 ||
+                !id.matches("[a-f0-9]{24}") || !validPackage(pkg) || protectedPackage(pkg)) {
+                stopLive();return;
+            }
+            boolean changed=!id.equals(liveId) || !pkg.equals(livePackage) || liveSession!=session;
+            liveId=id;livePackage=pkg;liveSession=session;liveUntil=SystemClock.elapsedRealtime()+remaining;
+            if (changed) {
+                liveFrame=null;liveTargets.clear();liveSequence=0;liveLastCapture=0;
+                main.removeCallbacks(liveCapture);scheduleLive(0);
+            } else if (!main.hasCallbacks(liveCapture)) scheduleLive(0);
+        });
+    }
+    void disconnectLive(HubService session) {
+        main.post(() -> { if (liveSession==session) stopLive(); });
+    }
+    private void stopLive() {
+        main.removeCallbacks(liveCapture);
+        liveId="";livePackage="";liveSession=null;liveUntil=0;liveFrame=null;liveTargets.clear();
+    }
+    private boolean liveAllowed() {
+        return !liveId.isEmpty() && liveSession!=null && current==this &&
+            liveSession==HubService.current && liveSession.authorized() &&
+            SystemClock.elapsedRealtime()<liveUntil;
+    }
+    private void scheduleLive(long delay) {
+        if (liveId.isEmpty()) return;
+        main.removeCallbacks(liveCapture);
+        long now=SystemClock.elapsedRealtime();
+        main.postDelayed(liveCapture,Math.max(delay,liveLastCapture+350-now));
+    }
+    private void liveState(String state) {
+        JSONObject old=liveFrame;
+        liveTargets.clear();
+        long revision=old!=null && state.equals(old.optString("state")) && liveId.equals(old.optString("stream_id"))
+            ?old.optLong("revision"):++liveSequence;
+        liveFrame=response("stream_id",liveId,"revision",revision,"state",state,
+            "package_id",livePackage,"window_id","","elements",new JSONArray(),
+            "scan_truncated",false,"captured_ms",SystemClock.elapsedRealtime());
+    }
+    private static final class LiveNode {
+        final AccessibilityNodeInfo node;
+        final List<Integer> path;
+        LiveNode(AccessibilityNodeInfo node,List<Integer> path) {this.node=node;this.path=path;}
+    }
+    private String streamLabel(AccessibilityNodeInfo n) {
+        if (n.isEditable()) return "Editable field";
+        String name=cap(n.getContentDescription(),160);
+        if (name.isEmpty()) name=cap(n.getText(),160);
+        if (!name.isEmpty() || !clickable(n) || n.getChildCount()>6) return name;
+        String single="";
+        for (int i=0;i<n.getChildCount();i++) {
+            AccessibilityNodeInfo child=n.getChild(i);
+            if (child==null) continue;
+            try {
+                if (sensitive(child) || child.isEditable()) return "";
+                String candidate=child.isVisibleToUser()?cap(child.getText(),160):"";
+                if (!candidate.isEmpty()) {
+                    if (!single.isEmpty()) return "";
+                    single=candidate;
+                }
+            } finally { child.recycle(); }
+        }
+        return single;
+    }
+    private void captureLive() {
+        if (!liveAllowed()) { stopLive();return; }
+        if (liveBusy) { scheduleLive(350);return; }
+        long started=SystemClock.elapsedRealtime();
+        liveLastCapture=started;
+        AccessibilityNodeInfo root=observationRoot();
+        if (root==null) {liveState("unavailable");scheduleLive(700);return;}
+        ArrayDeque<LiveNode> queue=new ArrayDeque<>();
+        try {
+            if (protectedWindow(root) || hasSensitiveFocus(root) || !livePackage.equals(foreground(root))) {
+                liveState("out_of_scope");return;
+            }
+            String windowId=window(root);
+            Rect frame=new Rect();root.getBoundsInScreen(frame);
+            JSONArray elements=new JSONArray();
+            Map<String,Target> targets=new HashMap<>();
+            queue.add(new LiveNode(AccessibilityNodeInfo.obtain(root),new ArrayList<>()));
+            int scanned=0;
+            boolean truncated=false;
+            long deadline=started+180;
+            while (!queue.isEmpty() && scanned<320 && elements.length()<64 && SystemClock.elapsedRealtime()<deadline) {
+                LiveNode entry=queue.removeFirst();AccessibilityNodeInfo n=entry.node;scanned++;
+                try {
+                    if (sensitive(n) || n.getWindowId()!=root.getWindowId()) continue;
+                    Rect bounds=new Rect();n.getBoundsInScreen(bounds);
+                    boolean visible=n.isVisibleToUser() && !bounds.isEmpty() && Rect.intersects(frame,bounds);
+                    if (visible && n.isEnabled() && (clickable(n) || n.isEditable() || n.isScrollable())) {
+                        String name=streamLabel(n);
+                        String role=cap(n.getClassName(),100);
+                        String resource=cap(n.getViewIdResourceName(),140);
+                        String key=UUID.nameUUIDFromBytes((windowId+"|"+entry.path+"|"+role+"|"+resource+"|"+name)
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString().replace("-","");
+                        boolean selectable=clickable(n) && !n.isEditable() && !name.isEmpty();
+                        elements.put(response("id",key,"name",name,"role",role,"states",states(n),
+                            "bounds",response("x",bounds.left,"y",bounds.top,"width",bounds.width(),"height",bounds.height()),
+                            "selectable",selectable));
+                        if (selectable) targets.put(key,new Target(windowId,signature(n),stableIdentity(n),entry.path));
+                    }
+                    if (n.isEditable() || entry.path.size()>=36 || (!visible && entry.path.size()>2 &&
+                        (bounds.isEmpty() || !Rect.intersects(frame,bounds)))) continue;
+                    int count=n.getChildCount();
+                    for (int i=0;i<count;i++) {
+                        if (queue.size()>=320 || SystemClock.elapsedRealtime()>=deadline) {truncated=true;break;}
+                        AccessibilityNodeInfo child=n.getChild(i);
+                        if (child==null) continue;
+                        List<Integer> path=new ArrayList<>(entry.path);path.add(i);
+                        queue.addLast(new LiveNode(child,path));
+                    }
+                } finally {n.recycle();}
+            }
+            truncated|=!queue.isEmpty();
+            if (!liveAllowed() || !sameForeground(root)) {liveState("changing");return;}
+            JSONObject old=liveFrame;
+            boolean unchanged=old!=null && "ready".equals(old.optString("state")) &&
+                windowId.equals(old.optString("window_id")) && truncated==old.optBoolean("scan_truncated") &&
+                elements.toString().equals(String.valueOf(old.optJSONArray("elements")));
+            liveTargets.clear();liveTargets.putAll(targets);
+            long revision=unchanged?old.optLong("revision"):++liveSequence;
+            liveFrame=response("stream_id",liveId,"revision",revision,"state","ready",
+                "package_id",livePackage,"window_id",windowId,"elements",elements,
+                "scan_truncated",truncated,"nodes_scanned",scanned,
+                "scan_ms",SystemClock.elapsedRealtime()-started,"captured_ms",SystemClock.elapsedRealtime());
+        } catch (RuntimeException failure) {liveState("unavailable");}
+        finally {
+            while (!queue.isEmpty()) queue.removeFirst().node.recycle();
+            root.recycle();scheduleLive(750);
+        }
+    }
+    private void clickLive(HubService session,AccessibilityNodeInfo root,JSONObject args,
+                           CompletableFuture<JSONObject> result,long expires) {
+        JSONObject frame=liveFrame;
+        Target target=liveTargets.get(args.optString("element_id"));
+        if (!liveAllowed() || liveSession!=session || frame==null || target==null ||
+            !liveId.equals(args.optString("stream_id")) || !"ready".equals(frame.optString("state")) ||
+            frame.optLong("revision")!=args.optLong("revision",-1) ||
+            SystemClock.elapsedRealtime()-frame.optLong("captured_ms")>2500 ||
+            !livePackage.equals(foreground(root)) || !target.window.equals(window(root)) || hasSensitiveFocus(root)) {
+            result.complete(failure("LIVE_STALE","Live element is no longer current; read the stream again"));return;
+        }
+        AccessibilityNodeInfo node=resolvePath(root,target);
+        try {
+            if (node==null || !node.refresh() || !validClickNode(node,root.getWindowId()) ||
+                node.isEditable() || !target.signature.equals(signature(node)) ||
+                target.identity.isEmpty() || !target.identity.equals(stableIdentity(node)) ||
+                !sameForeground(root) || !liveAllowed() || result.isDone() || SystemClock.elapsedRealtime()>=expires-300) {
+                result.complete(failure("LIVE_TARGET_CHANGED","Live target changed; no click was dispatched"));return;
+            }
+            boolean accepted=node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            invalidateRefs();liveState("changing");
+            result.complete(accepted?response("ok",true,"method","live_accessibility","action_accepted",true)
+                :failure("LIVE_CLICK_REJECTED","Native click was rejected; not retried"));
+        } finally {if (node!=null) node.recycle();}
+    }
     private String lastUiPackage="";
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event==null || event.getPackageName()==null) return;
@@ -86,6 +257,14 @@ public final class PhoneAccess extends AccessibilityService {
         if (!lastUiPackage.equals(getPackageName()) ||
             event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED) uiRevision++;
         if (event.getEventType()==AccessibilityEvent.TYPE_VIEW_SCROLLED) scrollRevision++;
+        if (!liveId.isEmpty() && (lastUiPackage.equals(livePackage) ||
+            event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)) {
+            if (!liveBusy) {
+                if (!lastUiPackage.equals(livePackage)) liveState("changing");
+                scheduleLive(70);
+            }
+        }
         if (pendingUiCheck!=null && pendingUiResult!=null && !pendingUiResult.isDone()
             && lastUiPackage.equals(pendingUiPackage)) {
             uiWakeCount++;
@@ -101,7 +280,7 @@ public final class PhoneAccess extends AccessibilityService {
     @Override public void onDestroy() { clearService(); super.onDestroy(); }
     private void clearService() {
         if (current==this) {
-            current=null;
+            stopLive();current=null;
             HubService hub=HubService.current;
             if (hub!=null) hub.setControl(false);
         }
@@ -115,6 +294,8 @@ public final class PhoneAccess extends AccessibilityService {
         final int[] wakes={0};
         main.post(() -> {
             clearUiCheck();
+            liveBusy=true;
+            main.removeCallbacks(liveCapture);
             strictReflex=false;
             activeReflexStep=0;
             uiStarted[0]=SystemClock.elapsedRealtime();
@@ -132,6 +313,7 @@ public final class PhoneAccess extends AccessibilityService {
             out=error("Action deadline reached");
             result.complete(out);
         } catch (ExecutionException failure) { out=error("Android could not complete this action"); }
+        main.post(() -> {liveBusy=false;if (!liveId.isEmpty()) {liveState("changing");scheduleLive(0);}});
         try { out.put("device_timing",response("total_ms",SystemClock.elapsedRealtime()-started,
             "ui_queue_ms",uiStarted[0]==0?-1:uiStarted[0]-started,
             "event_wakes",Math.max(0,uiWakeCount-wakes[0]))); } catch (JSONException ignored) {}
@@ -799,6 +981,8 @@ public final class PhoneAccess extends AccessibilityService {
                     String app=args.optString("app");
                     result.complete(app.isEmpty() || foreground(root).equalsIgnoreCase(app)
                         ? snapshot(session,root,args.optString("since_revision")) : error("Requested app is not in the foreground")); break;
+                case "android_live_click":
+                    clickLive(session,root,args,result,expires);break;
                 case "native_click":
                     clickRef(session,root,args,result,expires); break;
                 case "native_type":

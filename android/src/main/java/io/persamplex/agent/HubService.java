@@ -273,6 +273,7 @@ public final class HubService extends Service {
                 delay=1;
                 JSONObject result = null;
                 String preview = null;
+                JSONObject streamConfig=null,ackFrame=null,lastSentFrame=null;
                 while (!stopped) {
                     long sent = SystemClock.elapsedRealtime();
                     WindowManager manager = getSystemService(WindowManager.class);
@@ -284,17 +285,33 @@ public final class HubService extends Service {
                         "native_supported",PhoneAccess.current!=null,"file_supported",false,"file_enabled",false,
                         "terminal_supported",false,"terminal_enabled",false,"client_version","android-"+BuildConfig.VERSION_NAME,
                         "android_app_tools",true,"android_find_elements",true,"android_observe",true,
-                        "android_fast_dispatch",true,"android_batch",true,"android_ui_cache",true,"android_workflow_v2",true,"android_reflex_v3",true,"android_reflex_v4",true,"android_reflex_v5",true,"android_browse_v6",true,"android_page_report",true,"task_state_supported",true,"overlay_visible",island!=null,
+                        "android_fast_dispatch",true,"android_batch",true,"android_ui_cache",true,"android_workflow_v2",true,"android_reflex_v3",true,"android_reflex_v4",true,"android_reflex_v5",true,"android_browse_v6",true,"android_live_v7",true,"android_page_report",true,"task_state_supported",true,"overlay_visible",island!=null,
                         "battery_exempt",getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
                     JSONObject beat=object("type","heartbeat","sent",sent,"info",info);
                     if (preview!=null) beat.put("preview_ack",preview);
                     if (result!=null && authorized()) beat.put("action_result",result);
+                    PhoneAccess accessForStream=PhoneAccess.current;
+                    JSONObject frame=accessForStream==null?null:accessForStream.liveFrame();
+                    lastSentFrame=null;
+                    if (blocker.isEmpty() && streamConfig!=null && frame!=null &&
+                        streamConfig.optString("id").equals(frame.optString("stream_id"))) {
+                        JSONObject update=LiveWire.update(frame,ackFrame,sent);
+                        if (update!=null) {beat.put("live_ui",update);lastSentFrame=frame;}
+                    }
                     live.send(wire.seal(beat));
                     JSONObject ack = wire.open(next(messages));
                     if (!"ack".equals(ack.getString("type")) || ack.getLong("sent")!=sent) throw new SecurityException();
                     boolean fastDispatch=ack.optBoolean("fast_dispatch",false);
                     long ping=Math.max(0,SystemClock.elapsedRealtime()-sent-ack.optLong("server_wait_ms",0));
                     connected(ping);
+                    streamConfig=ack.optJSONObject("live_ui");
+                    if (streamConfig==null || !blocker.isEmpty()) ackFrame=null;
+                    else if (lastSentFrame!=null && streamConfig.optLong("revision",-1)==lastSentFrame.optLong("revision") &&
+                        streamConfig.optString("id").equals(lastSentFrame.optString("stream_id"))) ackFrame=lastSentFrame;
+                    else if (ackFrame!=null && (!streamConfig.optString("id").equals(ackFrame.optString("stream_id")) ||
+                        streamConfig.optLong("revision",-1)!=ackFrame.optLong("revision"))) ackFrame=null;
+                    PhoneAccess streamAccess=PhoneAccess.current;
+                    if (streamAccess!=null) streamAccess.configureLive(this,streamConfig,ping);
                     JSONObject taskState = ack.optJSONObject("task_session");
                     ui.post(() -> updateTask(taskState,ping));
                     preview=ack.optString("preview_job","");
@@ -330,7 +347,7 @@ public final class HubService extends Service {
             } catch (InterruptedException interrupted) { return; }
             catch (Exception error) {
                 if (!stopped) transition(error instanceof SecurityException ? "Hub authentication failed" : "Reconnecting in "+delay+"s",0xffff8c9c);
-            } finally { live.close(); }
+            } finally { PhoneAccess access=PhoneAccess.current;if(access!=null) access.disconnectLive(this);live.close(); }
             try { Thread.sleep(delay*1000L); } catch (InterruptedException interrupted) { return; }
             delay=Math.min(30,delay*2);
         }

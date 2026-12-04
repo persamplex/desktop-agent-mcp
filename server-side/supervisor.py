@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_page_report", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
+    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
 )
 
 def annotate_device(device):
@@ -94,7 +94,7 @@ async def agent_preview_wait(agent:str,activity:Literal['thinking','mouse','scre
 
 from mcp.server.fastmcp import Image
 from mcp.types import TextContent, ImageContent
-from remote_actions import enqueue, poll, cancel, TaskRequired, wake, trace_read
+from remote_actions import enqueue, poll, cancel, TaskRequired, wake, trace_read, live_start, live_read, live_stop
 import base64
 
 ANDROID_BLOCKERS = {
@@ -398,6 +398,8 @@ def android_status(agent:str)->dict:
             available.remove("android_page_report")
         if not info.get("android_browse_v6"):
             available.remove("android_browse")
+        if not info.get("android_live_v7"):
+            available=[t for t in available if not t.startswith("android_live_")]
     return {"ok":True,"device":device["name"],"state":device["state"],"version":info.get("client_version"),
             "control_ready":device["control_ready"],"control_blocker":control_error(device),
             "accessibility_connected":info.get("native_supported") if available else None,
@@ -471,6 +473,58 @@ def compact_android_report(result):
 async def android_page_report(agent:str,window_id:str="")->dict:
     """Preferred observation on Android 0.9: one compact page report with actionable refs, visible text, focus, scrollability, truncation and same-window changes. Use this to plan multiple local Reflex steps at once. For full hierarchy use android_snapshot. Older clients return the original tree."""
     return await android_snapshot(agent,window_id,compact=True)
+
+def live_device(agent):
+    device,error=android_device(agent)
+    if error is not None: return device,error
+    unavailable=control_error(device)
+    if unavailable is not None: return device,unavailable
+    if not device["info"].get("android_live_v7"):
+        return device,{"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.11"}
+    return device,None
+
+@mcp.tool()
+async def android_live_start(agent:str,task_id:str,package_id:str,seconds:int=60)->dict:
+    """Opt in to live element updates for one explicitly authorized foreground Android app, only during your existing task. Bounded 10–120 seconds, no screenshots or editable values. Start a task and open the intended app first. Stop the stream or end the task when done."""
+    if not re.fullmatch(r"[a-f0-9]{24}",task_id) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+",package_id) or len(package_id)>255 or not 10<=seconds<=120:
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an existing task, observed package, and 10–120 seconds"}
+    device,error=live_device(agent)
+    if error is not None:return error
+    return await asyncio.to_thread(live_start,device["id"],task_id,package_id,seconds)
+
+@mcp.tool()
+async def android_live_read(agent:str,stream_id:str,since_revision:int|None=None,wait_ms:int=0)->dict:
+    """Read cached live controls without requesting a phone scan. Optionally wait up to 1500 ms for ready data/a changed revision. Returns full baseline, one matching delta, or unchanged; stale, busy or out-of-scope data is not actionable. Elements are limited to the authorized app. Not a direct token stream into the model."""
+    if not re.fullmatch(r"[a-f0-9]{24}",stream_id) or not 0<=wait_ms<=1500 or (since_revision is not None and since_revision<0):
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Invalid live stream read"}
+    device,error=live_device(agent)
+    if error is not None:return error
+    started=time.monotonic()
+    while True:
+        r=await asyncio.to_thread(live_read,device["id"],stream_id,since_revision)
+        if not r.get("ok") or (r.get("state")=="ready" and not r.get("unchanged")) or (time.monotonic()-started)*1000>=wait_ms:
+            r["read_ms"]=round((time.monotonic()-started)*1000,1)
+            return r
+        await asyncio.sleep(.05)
+
+@mcp.tool()
+async def android_live_click(agent:str,stream_id:str,revision:int,element_id:str)->dict:
+    """Click one selectable control from the current ready live revision. Phone validates the exact window, path, signature and permissions again before dispatch. No retry on rejection. Acceptance is not proof of the next page; read a fresh stream revision or use a verified Reflex chain."""
+    if not re.fullmatch(r"[a-f0-9]{24}",stream_id) or not re.fullmatch(r"[a-f0-9]{32}",element_id) or revision<1:
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an observed live element and revision"}
+    device,error=live_device(agent)
+    if error is not None:return error
+    frame=await asyncio.to_thread(live_read,device["id"],stream_id)
+    if frame.get("state")!="ready" or frame.get("revision")!=revision or not any(e.get("id")==element_id and e.get("selectable") for e in frame.get("elements",[])):
+        return {"ok":False,"error_code":"LIVE_STALE","error":"Live element unavailable; read current stream"}
+    return await android_action(agent,"android_live_click",{"stream_id":stream_id,"revision":revision,"element_id":element_id,"window_id":frame["window_id"],"label":"Selecting live element"})
+
+@mcp.tool()
+async def android_live_stop(agent:str,task_id:str,stream_id:str)->dict:
+    """Stop your live stream and discard its cached state immediately. Ending the task also clears it."""
+    device,error=android_device(agent)
+    if error is not None:return error
+    return await asyncio.to_thread(live_stop,device["id"],task_id,stream_id)
 
 class AndroidBrowsePage(BaseModel):
     url: str

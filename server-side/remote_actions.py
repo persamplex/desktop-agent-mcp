@@ -1,4 +1,4 @@
-import json,time,sqlite3,secrets,socket
+import json,time,sqlite3,secrets,socket,re
 from contextlib import contextmanager
 TIMEOUT=10
 WAKE_PATH='/dev/shm/desktop-hub-wake.sock'
@@ -15,13 +15,17 @@ def wake(agent):
 def db():
     conn=sqlite3.connect('/dev/shm/desktop-hub-actions.sqlite3',timeout=1,isolation_level=None)
     try:
+        conn.execute('PRAGMA secure_delete=ON')
         conn.execute('BEGIN IMMEDIATE')
         conn.execute('CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, agent TEXT, created REAL, state TEXT, operation TEXT, args TEXT, result TEXT)')
         conn.execute('CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, agent TEXT, created REAL, state TEXT, steps TEXT, idx INTEGER, attempt INTEGER, results TEXT, inflight TEXT, notice INTEGER DEFAULT 0)')
         conn.execute('CREATE TABLE IF NOT EXISTS notices(agent TEXT PRIMARY KEY, created REAL, text TEXT)')
         conn.execute("CREATE TABLE IF NOT EXISTS task_sessions (agent TEXT PRIMARY KEY, id TEXT NOT NULL, label TEXT NOT NULL, expires REAL NOT NULL, last_display REAL NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS trace_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, task TEXT NOT NULL, job TEXT NOT NULL, event TEXT NOT NULL, operation TEXT NOT NULL, stamp REAL NOT NULL, mono REAL NOT NULL, metrics TEXT NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS live_ui (agent TEXT PRIMARY KEY, task TEXT NOT NULL, id TEXT NOT NULL, package TEXT NOT NULL, expires REAL NOT NULL, received REAL NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT -1, frame TEXT NOT NULL DEFAULT '', delta TEXT NOT NULL DEFAULT '')")
         now=time.time()
+        conn.execute("DELETE FROM live_ui WHERE expires<=? OR NOT EXISTS (SELECT 1 FROM task_sessions t WHERE t.agent=live_ui.agent AND t.id=live_ui.task AND t.expires>?)",(now,now))
+        conn.execute("UPDATE live_ui SET frame='',delta='',revision=-1,received=0 WHERE received>0 AND received<?",(now-2.5,))
         conn.execute("DELETE FROM jobs WHERE created<?",(now-30,))
         conn.execute("DELETE FROM batches WHERE created<?",(now-30,))
         conn.execute("DELETE FROM notices WHERE created<?",(now-10,))
@@ -128,6 +132,7 @@ def task_end(agent,tid,outcome):
         if busy(c,agent): return {'ok':False,'error':'A command is still in flight; wait for its bounded result before ending'}
         trace(c,agent,'task_end',metrics={'outcome':outcome})
         c.execute('DELETE FROM task_sessions WHERE agent=? AND id=?',(agent,tid))
+        c.execute('DELETE FROM live_ui WHERE agent=?',(agent,))
         notice(c,agent,{'done':'Task complete','failed':'Task stopped','cancelled':'Task cancelled'}[outcome])
         return {'ok':True,'task_id':tid,'state':outcome}
 
@@ -168,6 +173,139 @@ def clean_result(result):
     if not isinstance(result,dict): return {'ok':False,'error':'Invalid client result'}
     if len(json.dumps(result))>850000: return {'ok':False,'error':'Result exceeds size limit'}
     return result
+
+# Task-scoped latest frame only, stored in the volatile IPC database.
+def live_start(agent,tid,package,seconds=60):
+    with db() as c:
+        expire(c)
+        task=c.execute("SELECT id,expires FROM task_sessions WHERE agent=?",(agent,)).fetchone()
+        if not task or task[0]!=tid or task[1]<=time.time():
+            return {"ok":False,"error":"An active matching task is required"}
+        sid=secrets.token_hex(12)
+        c.execute("INSERT OR REPLACE INTO live_ui(agent,task,id,package,expires) VALUES(?,?,?,?,?)",
+                  (agent,tid,sid,package,min(task[1],time.time()+seconds)))
+    wake(agent)
+    return {"ok":True,"stream_id":sid,"package_id":package,"expires_in_seconds":seconds}
+
+def live_stop(agent,tid,sid):
+    with db() as c:
+        n=c.execute("DELETE FROM live_ui WHERE agent=? AND task=? AND id=?",(agent,tid,sid)).rowcount
+    wake(agent)
+    return {"ok":bool(n),"state":"stopped" if n else "not_active"}
+
+def live_disconnect(agent):
+    with db() as c:
+        c.execute("DELETE FROM live_ui WHERE agent=?",(agent,))
+
+def live_elements(rows):
+    if not isinstance(rows,list) or len(rows)>64: raise ValueError("invalid elements")
+    out={}
+    for e in rows:
+        if not isinstance(e,dict): raise ValueError("invalid element")
+        key=e.get("id")
+        if not isinstance(key,str) or not re.fullmatch(r"[a-f0-9]{32}",key) or key in out:
+            raise ValueError("invalid element id")
+        name,role=e.get("name"),e.get("role")
+        states,bounds=e.get("states"),e.get("bounds")
+        if not isinstance(name,str) or len(name)>160 or not isinstance(role,str) or len(role)>100:
+            raise ValueError("invalid label")
+        if not isinstance(states,list) or len(states)>12 or any(x not in ("focused","selected","editable","clickable","scrollable","checked","unchecked","disabled") for x in states):
+            raise ValueError("invalid states")
+        if not isinstance(bounds,dict) or any(type(bounds.get(k)) is not int or abs(bounds[k])>100000 for k in ("x","y","width","height")):
+            raise ValueError("invalid bounds")
+        if bounds["width"]<=0 or bounds["height"]<=0: raise ValueError("invalid bounds")
+        if "editable" in states: name="Editable field"
+        out[key]={"id":key,"name":name,"role":role,"states":states,
+                  "bounds":{k:bounds[k] for k in ("x","y","width","height")},
+                  "selectable":bool(e.get("selectable") is True and "editable" not in states and "clickable" in states and name)}
+    return out
+
+def live_apply(previous,update,package):
+    if not isinstance(update,dict) or len(json.dumps(update,ensure_ascii=False))>80000: raise ValueError("invalid frame")
+    state,revision,window,age=(update.get(k) for k in ("state","revision","window_id","capture_age_ms"))
+    if state not in ("ready","changing","unavailable","out_of_scope") or type(revision) is not int or not 1<=revision<=2**53:
+        raise ValueError("invalid state")
+    if type(age) is not int or not 0<=age<=2500 or update.get("package_id")!=package:
+        raise ValueError("invalid age or scope")
+    if not isinstance(window,str) or len(window)>350 or (state=="ready" and not re.fullmatch(r"android:-?\d+:"+re.escape(package),window)):
+        raise ValueError("invalid window")
+    if previous and revision<previous["revision"]: raise ValueError("old revision")
+    kind=update.get("kind")
+    if kind=="full":
+        elements=live_elements(update.get("elements"))
+    elif kind=="delta":
+        if not previous or update.get("base_revision")!=previous["revision"] or window!=previous["window_id"] or state!=previous["state"]:
+            raise ValueError("baseline mismatch")
+        elements=live_elements(previous["elements"])
+        upsert=live_elements(update.get("upsert"))
+        removed,order=update.get("removed"),update.get("order")
+        if not isinstance(removed,list) or len(removed)>64 or not isinstance(order,list) or len(order)>64:
+            raise ValueError("invalid delta")
+        if any(not isinstance(x,str) or not re.fullmatch(r"[a-f0-9]{32}",x) for x in removed+order):
+            raise ValueError("invalid delta ids")
+        for key in removed: elements.pop(key,None)
+        elements.update(upsert)
+        if len(order)!=len(set(order)) or set(order)!=set(elements): raise ValueError("invalid order")
+        elements={k:elements[k] for k in order}
+    else: raise ValueError("invalid frame kind")
+    if state!="ready":
+        if elements: raise ValueError("unexpected out-of-scope data")
+        window=""
+    frame={"revision":revision,"state":state,"package_id":package,"window_id":window,
+           "elements":list(elements.values()),"scan_truncated":bool(update.get("scan_truncated")),
+           "nodes_scanned":max(0,min(1000,int(update.get("nodes_scanned",0)))),
+           "scan_ms":max(0,min(2500,int(update.get("scan_ms",0))))}
+    if previous and revision==previous["revision"] and any(frame[k]!=previous[k] for k in ("state","window_id","elements","scan_truncated")):
+        raise ValueError("revision reused")
+    old={e["id"]:e for e in previous["elements"]} if previous else {}
+    delta={"base_revision":previous["revision"] if previous else None,"revision":revision,
+           "added":[e for k,e in elements.items() if k not in old],
+           "changed":[e for k,e in elements.items() if k in old and old[k]!=e],
+           "removed":[k for k in old if k not in elements]}
+    if state!="ready" or (previous and previous["window_id"]!=window):
+        delta={"base_revision":None,"revision":revision,"reset":True}
+    return frame,delta,age
+
+def live_heartbeat(c,agent,msg,reply,task):
+    reply.pop("live_ui",None)
+    if not task or not msg.get("info",{}).get("android_live_v7"):
+        c.execute("DELETE FROM live_ui WHERE agent=?",(agent,))
+        return
+    row=c.execute("SELECT task,id,package,expires,revision,frame FROM live_ui WHERE agent=?",(agent,)).fetchone()
+    if not row or row[0]!=task[0] or row[3]<=time.time(): return
+    tid,sid,package,expires,revision,raw=row
+    update=msg.get("live_ui")
+    if isinstance(update,dict) and update.get("stream_id")==sid:
+        try:
+            frame,delta,age=live_apply(json.loads(raw) if raw else None,update,package)
+            new_revision=frame["revision"]
+            c.execute("UPDATE live_ui SET received=?,revision=?,frame=?,delta=CASE WHEN revision=? THEN delta ELSE ? END WHERE agent=? AND id=?",
+                      (time.time()-age/1000,new_revision,json.dumps(frame,ensure_ascii=False),new_revision,json.dumps(delta,ensure_ascii=False),agent,sid))
+            revision=new_revision
+        except (ValueError,TypeError,KeyError,OverflowError):
+            revision=-1
+            c.execute("UPDATE live_ui SET received=0,revision=-1,frame='',delta='' WHERE agent=? AND id=?",(agent,sid))
+    reply["live_ui"]={"id":sid,"package_id":package,"remaining_ms":max(0,int((min(expires,task[2])-time.time())*1000)),"revision":revision}
+
+def live_read(agent,sid,since=None):
+    with db() as c:
+        expire(c)
+        row=c.execute("SELECT id,package,expires,received,revision,frame,delta FROM live_ui WHERE agent=? AND id=?",(agent,sid)).fetchone()
+        if not row: return {"ok":False,"error_code":"LIVE_NOT_ACTIVE","error":"Stream stopped or expired"}
+        _,package,expires,received,revision,raw,delta=row
+        meta={"ok":True,"stream_id":sid,"package_id":package,"revision":revision,
+              "age_ms":max(0,round((time.time()-received)*1000)) if received else None}
+        if busy(c,agent): return {**meta,"state":"busy","elements":[]}
+        if not raw or time.time()-received>2.5: return {**meta,"state":"waiting","elements":[]}
+        frame=json.loads(raw)
+        if since==revision: return {**meta,"state":frame["state"],"unchanged":True}
+        if since is not None and delta:
+            d=json.loads(delta)
+            if d.get("base_revision")==since and not d.get("reset"):
+                return {**meta,"state":frame["state"],"window_id":frame["window_id"],
+                        "scan_truncated":frame["scan_truncated"],"delta":d}
+        return {**meta,**frame}
+
 def heartbeat(agent,msg,reply):
     with db() as c:
         expire(c)
@@ -177,6 +315,7 @@ def heartbeat(agent,msg,reply):
                 finish(c,bid,agent,'disabled',json.loads(raw))
             c.execute('DELETE FROM notices WHERE agent=?',(agent,))
             c.execute('DELETE FROM task_sessions WHERE agent=?',(agent,))
+            c.execute('DELETE FROM live_ui WHERE agent=?',(agent,))
             return
         if not msg.get('info',{}).get('file_enabled'):
             c.execute("UPDATE jobs SET state='disabled',args='{}' WHERE agent=? AND operation IN ('file_read','file_edit') AND state IN ('queued','delivered')",(agent,))
@@ -187,6 +326,7 @@ def heartbeat(agent,msg,reply):
         if task and task_state_supported:
             reply['task_session']={'id':task[0],'label':task[1],
                                    'remaining_ms':max(0,int((task[2]-time.time())*1000))}
+        live_heartbeat(c,agent,msg,reply,task)
         result=msg.get('action_result')
         b=c.execute("SELECT id,created,steps,idx,attempt,results,inflight FROM batches WHERE agent=? AND state='running'",(agent,)).fetchone()
         if b:

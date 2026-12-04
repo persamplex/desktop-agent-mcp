@@ -54,3 +54,7 @@ Snapshots and post-action inspections include `page_report`: bounded actionable 
 ### 0.10.0 — Reflex V6 browser missions
 
 `android_browse` opens 1–3 explicitly supplied HTTPS URLs in Chrome with an Android VIEW intent, removing omnibox input and suggestion races. The on-device reader verifies the visible URL, reads only the visible web accessibility subtree, optionally checks expected visible text, and collects a bounded number of scroll viewports (up to 4 scrolls total). It returns deduplicated visible text, observed link labels, verification state, scan limits, per-page time and partial results on failure. No LLM, extra model API, raw HTTP fetch, injected JavaScript, or automatic link-following. URLs must match exactly (redirects or elided addresses may fail verification). Chrome may open tabs. This is bounded visible-page reading, not a full crawler. Existing 8.5-second device / 10-second server deadlines remain in force.
+
+### 0.11.0 — Reflex V7 Live UI
+
+Task-scoped opt-in live controls, separate IDs from standard snapshot refs. Bounded accessibility scan while idle, event-triggered refresh, acknowledged deltas over the existing authenticated connection. No editable field values, no screenshots, no history. Sensitive focus or other foreground apps invalidate the frame. Live click checks current revision, window, target signature and authorization before a single native action. Stop, disconnect and expiry clear the session.
