@@ -1,6 +1,6 @@
 # Architecture · Desktop Agent Hub / Reflex
 
-Current release family: Android **0.17.0**, Windows **0.24**, server simulation update **0.17**. Versions identify this implementation, not a standardized benchmark.
+Current release family: Android **0.18.0**, Windows **0.24**, server structural map update **0.18**. Versions identify this implementation, not a standardized benchmark.
 
 ## End-to-end data flow
 
@@ -24,8 +24,8 @@ flowchart TD
     I --> M[(Local aggregate metrics)]
     C --> M
     M --> D[Learning Lab dashboard]
-    H[Explicit user clock teaching] --> T[Local reviewed tab hints]
-    T -->|Approved import only| L
+    H[Approved foreground app observations] --> T[On-device structural trees and transition graph]
+    T -->|Separate local sharing consent; on demand| G
 ```
 
 ## Component map
@@ -42,7 +42,8 @@ flowchart TD
 | Skills | ui_skills.py | guarded verified navigation recipes, parameter redaction, replay, decayed reliability |
 | Simulation | mental_simulation.py | bounded uniform-cost search (A* with zero heuristic), ranked distinct routes, risk-adjusted latency and heuristic confidence |
 | Adaptive indexer | AdaptiveStats.java | per-app/per-operation native, tree and focused-field measurements; bounded read exploration and smoothed ranking |
-| User teaching | Teaching.java, LearningActivity.java | local explicit 60-second clock-only demonstration, review and approval, candidate edges |
+| Structural learning | AppMap.java, LearningActivity.java | approved foreground apps, stable native UI trees, context support, observed transitions and local controls |
+| Context routing | app_map_planner.py, PhoneAccess.java | historical route alternatives and guarded one-click structural replay |
 | Dashboard | LearningActivity.java, BottomNavigation.java | real per-app latency, search yield, verified action quality, clear/disable controls, fixed navigation |
 | Windows | windows/ | native accessibility, locally authorized file/terminal control; Android learning changes do not imply Windows parity |
 
@@ -58,6 +59,7 @@ flowchart TD
 - 0.16: adaptive per-app resolver ranking, observed metrics, local Learning Lab.
 - 0.16.1: fixed icon navigation.
 - 0.17: ranked counterfactual route simulation and opt-in human clock demonstration hints.
+- 0.18: persistent app-scoped structural trees, context-family volatility, automatic foreground observation, on-demand MCP graph access and guarded contextual replay. Replaces clock teaching UI.
 
 ## Route simulation
 
@@ -65,15 +67,26 @@ The graph nodes are **exact visible markers and selected flags**, not complete m
 
 `android_skill_plan(..., include_demonstrations=false)` returns ranked alternatives without execution. `android_skill_run(..., include_demonstrations=false)` executes the best verified route. Optional approved demonstration hints are excluded by default. When explicitly enabled, they carry a conservative fixed heuristic confidence and an extra cost penalty; they cannot become a verified skill until a fresh guarded execution verifies all transitions. A known skill may be combined with others for a previously unseen goal. Plans may be incomplete due to limited evidence or search budget.
 
-## Human teaching
+## Continuous structural memory (0.18)
 
-1. Locally open Learning Lab and choose **Teach a clock route**.
-2. Select a supported Clock app. Tap only its Alarm, Timer, Stopwatch and World clock tabs.
-3. Return to Learning Lab (or let the 60-second window expire), choose **Review / stop teaching**, inspect the observed tab transitions, and approve or discard.
-4. Only with user authorization, use `android_demo_import` to import the approved aggregate hints to the enrolled hub.
-5. Plan with `include_demonstrations=true`; test using a separately authorized guarded skill run if desired.
+Local setup: in Learning Lab, choose up to 24 apps and enable continuous structural learning. Separately enable sharing only if the enrolled hub should be able to read these maps. Defaults are off. No repeated manual teaching session is required. Observations are event-driven, foreground-only, unlocked-screen-only and bounded; no periodic background polling. Known native controls may be learned during manual use or agent navigation. The old clock-teaching interface is removed; legacy local teaching preferences are cleared, not migrated.
 
-No continuous tracking, screenshot, typed text, notification, arbitrary app content or account activity is retained by this feature. Only known tab names, transition counts and approximate click-to-selected observation time are kept. Capture stops on timeout, leaving the scoped clock, screen-lock/off observation, accessibility interruption, or a remote action. The teaching mode is intentionally limited to supported clock packages; event delivery can miss transitions. Local approval is required before sharing, and a hint is not proof of causal success. Clear local demonstrations in Learning Lab; clear imported server hints via atlas clear (also clears other learning for the device). Approved local hints expire after 30 days, as do imported hints.
+Each app/version has exact structural states, parent/child IDs, a coarse context family and action-to-state edges. A node ID depends on fixed-vocabulary semantic label, native role, recognized static resource identity and structural ancestors, not a screen coordinate or ordinal position. Unrecognized IDs and arbitrary labels are discarded. WebView/compositor, scrollable content, message/feed/list, account, editable and sensitive subtrees are excluded before storing; exact recognized Chrome native menu containers are exceptions. Unknown/custom UIs may yield incomplete or empty maps. Generic labels and resource filters are conservative heuristics, not a guarantee of sensitivity classification.
+
+- Capture at most 360 visited nodes, depth 20, 48 retained nodes; incomplete or ambiguous-parent frames are not learned. Repeated state visits or observations spaced at least 15 seconds apart increase support; a content-event storm does not count as many visits.
+- State-local support and context-family support use smoothed counts. A menu-only control is not penalized merely for being absent from the main toolbar. Controls varying between similar context states have lower support. Global support is separate descriptive evidence. Exact state identities remain strict for action guards.
+- Transitions require a uniquely matched known action in the last observed same-window state followed by a different same-app state within four seconds. This is observation, not proof of cause. Stale click associations are discarded; screen off or context loss resets transient associations. Observed outcomes and confirmed replay successes/failures are separate. Contradictory outcomes block replay.
+- App maps are private local preferences, at most 24 apps, 20 states per app, 48 nodes per state and 64 edges per app, with 30-day expiry and invalidation on app version change. Removing an approved app removes its map. Clear all maps or disable learning and sharing in Learning Lab. The graph is not uploaded automatically; the existing hub's action-result queue transiently transports it only on an explicitly authorized request.
+
+### MCP workflow
+
+1. `android_app_map_list`: catalog of learned locally approved apps.
+2. `android_app_map_read(package_id)`: historical trees, parent IDs, candidate/stable controls and likely submenu transitions even if another app is foreground.
+3. `android_app_map_current(package_id)`: exact fresh structural state of the foreground app, no clicks.
+4. `android_app_map_plan(package_id,start_state,goal_state)`: up to three candidate routes, at most four clicks; no execution.
+5. `android_app_map_run(package_id,start_state,goal_state)`: explicitly authorized route only in known benign apps (Chrome, supported Clock and Calculator). Requires two observations, stable controls/states, no conflicting observed outcomes, and fresh exact state and target before each single native click. The entire expected state must be verified; no coordinates, guessed clicks or retries after uncertain dispatch. Stops on mismatch or permission loss. This is not permission to execute a suggested route autonomously. For other approved apps maps are advisory; the agent must inspect the current UI.
+
+This feature does not replace Reflex/Atlas or the existing verified-skill graph. It provides richer context and a separate safer routing interface; older label-only skills do not become context-verified automatically. No model/API is added.
 
 ## Data lifetime and safeguards
 
@@ -81,9 +94,11 @@ No continuous tracking, screenshot, typed text, notification, arbitrary app cont
 - Server learning: /data/ui-learning.sqlite3 (skills, scores, demo hints 30-day expiry; atlas structural states/edges 24-hour expiry). Control-disabled heartbeats clear server learning, including approved imported hints. Local adaptive metrics are separate.
 - On-device Atlas: bounded RAM, opt-in live scope, cleared on disconnect; no raw private screen history.
 - Local metrics: private preferences, 24 apps and up to 40 recent successful samples per metric. No text values/URLs/screenshots stored. Disable/clear via UI.
-- Human teaching: local aggregate hints after explicit review, separate from verified recipes. Remote actions interrupt capture.
+- App maps: locally approved native structural observations and aggregate transition evidence, separate from verified recipes. Local sharing is independently revocable. Legacy 0.17 server demo hints remain subject to existing expiry/clear rules.
 - No extra AI API, local neural model, background autonomous actions, or permission bypass is introduced. Existing protected windows, screen-lock and permission checks remain in force.
 
 ## Testing
 
 `cd server-side && python -m unittest discover -s tests -p test_mental_simulation.py` exercises composition, alternatives, bounds, demo validation/idempotence/expiration, and memory clearing. Android CI builds and verifies the APK; live UI teaching and timing must be checked on a real device. Workload, cache, network, OS scheduling and foreground state affect measured times; no controlled accuracy or speed guarantee is implied.
+
+`cd server-side && python -m unittest discover -s tests -p test_app_map_planner.py` covers route composition, candidate isolation, conflicting outcomes, unstable controls, failures, unsafe labels, unknown states and bounds. Android real-device validation is still required for app-specific native-tree coverage and click-event attribution.

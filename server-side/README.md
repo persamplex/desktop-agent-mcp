@@ -107,3 +107,6 @@ A successful exact replay of previously verified guarded recipes is eligible for
 
 ### 0.17 — mental simulation
 `android_skill_plan` ranks up to three distinct bounded routes by latency and heuristic reliability; `android_skill_run` executes the best authorized route. `android_demo_import` imports reviewed local clock hints, excluded from default plans. `include_demonstrations=true` enables explicitly requested candidate validation; fresh transition evidence is necessary for promotion. See [architecture](../ARCHITECTURE.md) for boundaries and tests.
+
+### 0.18 — contextual app maps
+`android_app_map_list`, `android_app_map_read`, `android_app_map_current`, `android_app_map_plan`, `android_app_map_run` use the locally approved on-device graph. Historical plans are advisory; only known benign navigation can be executed and every fresh state, target and postcondition is guarded. See [architecture](../ARCHITECTURE.md).

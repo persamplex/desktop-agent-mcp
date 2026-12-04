@@ -82,3 +82,6 @@ Home and Learning Lab are now two fixed bottom navigation tabs with vector-drawn
 
 ### 0.17.0 — reviewed human teaching
 Learning Lab includes a 60-second, opt-in clock-tab demonstration. Review and approve aggregate tab transitions locally before importing hints to the hub. Only supported Clock apps and four named tabs are observed. Remote actions stop teaching. No raw screen text, input or screenshots stored. See [architecture](../ARCHITECTURE.md).
+
+### 0.18.0 — continuous structural memory
+Replaces Teach a clock route with Learning Lab app approval, continuous foreground learning and independent sharing controls. Maps contain bounded native structural trees, state-local/context/global support and observed submenu edges; no raw labels, coordinates, web or conversation content. See [architecture](../ARCHITECTURE.md). Maps may be incomplete on custom UIs. Approved apps must be selected locally once.
