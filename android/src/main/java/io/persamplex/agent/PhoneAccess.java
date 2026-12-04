@@ -96,7 +96,7 @@ public final class PhoneAccess extends AccessibilityService {
         JSONObject data=response("role",cap(node.getClassName(),120),"name",name,"states",states,"visible",node.isVisibleToUser(),
             "bounds",response("x",bounds.left,"y",bounds.top,"width",bounds.width(),"height",bounds.height()));
         try {
-            if (node.isVisibleToUser() && node.isEnabled() && (node.isClickable() || node.isEditable())) {
+            if (node.isVisibleToUser() && node.isEnabled() && (node.isClickable() || node.isEditable() || node.isFocusable() || (node.getActions() & AccessibilityNodeInfo.ACTION_SELECT)!=0)) {
                 String ref="a"+UUID.randomUUID().toString().replace("-","");
                 refs.put(ref,new Target(window,signature(node),path));
                 data.put("ref_id",ref);
@@ -280,7 +280,7 @@ public final class PhoneAccess extends AccessibilityService {
         if (name.isEmpty()) name=cap(node.getContentDescription(),240);
         String resourceId=cap(node.getViewIdResourceName(),160);
         String searchable=(name+" "+resourceId).toLowerCase(Locale.ROOT);
-        boolean actionable=node.isEnabled() && (node.isClickable() || node.isEditable());
+        boolean actionable=node.isEnabled() && (node.isClickable() || node.isEditable() || node.isFocusable() || (node.getActions() & AccessibilityNodeInfo.ACTION_SELECT)!=0);
         Rect bounds=new Rect(); node.getBoundsInScreen(bounds);
         if (!path.isEmpty() && node.isVisibleToUser() && !bounds.isEmpty() &&
             (query.isEmpty() ? actionable || !name.isEmpty() : searchable.contains(query))) {
@@ -311,7 +311,7 @@ public final class PhoneAccess extends AccessibilityService {
         finally { if (focus!=null) focus.recycle(); }
     }
 
-    private JSONObject mutate(HubService session,AccessibilityNodeInfo root,JSONObject args,boolean typing,long expires) {
+    private JSONObject mutate(HubService session,AccessibilityNodeInfo root,JSONObject args,String op,long expires) {
         Target target=refs.get(args.optString("ref_id"));
         String expected=args.optString("window_id");
         if (snapshotSession!=session || target==null || !target.window.equals(window(root)) || (!expected.isEmpty() && !expected.equals(window(root))))
@@ -327,7 +327,23 @@ public final class PhoneAccess extends AccessibilityService {
             if (node==null || sensitive(node) || !node.isEnabled() || !node.isVisibleToUser() || !signature(node).equals(target.signature))
                 return error("Element changed. Take a new snapshot");
             if (!session.authorized() || SystemClock.elapsedRealtime()>=expires) return error("Action expired or permission revoked");
-            boolean success=typing ? setText(node,args.optString("text")) : node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            boolean success;
+            switch (op) {
+                case "native_focus":
+                    success=node.isFocused() || (node.isFocusable() && node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)); break;
+                case "native_select":
+                    success=node.isSelected() || node.performAction(AccessibilityNodeInfo.ACTION_SELECT); break;
+                case "native_select_all":
+                    CharSequence value=node.getText();
+                    Bundle selection=new Bundle();
+                    selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT,0);
+                    selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,value==null?0:value.length());
+                    success=node.isEditable() && node.isFocused() && node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION,selection); break;
+                case "native_type":
+                    success=setText(node,args.optString("text")); break;
+                default:
+                    success=node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
             refs.clear();
             if (!success) return error("Android rejected the element action");
             if (!args.optBoolean("inspect_after",true)) return response("ok",true,"action",response("ok",true));
@@ -385,7 +401,10 @@ public final class PhoneAccess extends AccessibilityService {
                         ? snapshot(session,root) : error("Requested app is not in the foreground")); break;
                 case "native_click":
                 case "native_type":
-                    result.complete(mutate(session,root,args,op.equals("native_type"),expires)); break;
+                case "native_focus":
+                case "native_select":
+                case "native_select_all":
+                    result.complete(mutate(session,root,args,op,expires)); break;
                 case "screen_info":
                     Rect frame=new Rect(); root.getBoundsInScreen(frame);
                     Rect display=getSystemService(android.view.WindowManager.class).getCurrentWindowMetrics().getBounds();
