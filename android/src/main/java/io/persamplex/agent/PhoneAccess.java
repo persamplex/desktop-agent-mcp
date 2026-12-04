@@ -27,6 +27,28 @@ public final class PhoneAccess extends AccessibilityService {
     }
     @Override protected void onServiceConnected() { current=this; }
     private long lastUiChange;
+    private Runnable pendingUiCheck;
+    private CompletableFuture<JSONObject> pendingUiResult;
+    private String pendingUiPackage="";
+    private long earliestUiCheck;
+    private volatile int uiWakeCount;
+    private void clearUiCheck() {
+        if (pendingUiCheck!=null) main.removeCallbacks(pendingUiCheck);
+        pendingUiCheck=null; pendingUiResult=null; pendingUiPackage="";
+    }
+    // A single outstanding action owns this waiter. Accessibility events
+    // accelerate it; a bounded timer covers sites that omit change events.
+    private void awaitUi(String pkg,CompletableFuture<JSONObject> result,Runnable next,long minDelay,long fallback) {
+        clearUiCheck();
+        if (result.isDone()) return;
+        pendingUiPackage=pkg; pendingUiResult=result;
+        earliestUiCheck=SystemClock.elapsedRealtime()+minDelay;
+        pendingUiCheck=() -> {
+            clearUiCheck();
+            if (!result.isDone()) next.run();
+        };
+        main.postDelayed(pendingUiCheck,Math.max(minDelay,fallback));
+    }
     private long uiRevision;
     private long cachedUiRevision=-1, cachedAt;
     private boolean cacheValid;
@@ -50,6 +72,12 @@ public final class PhoneAccess extends AccessibilityService {
         lastUiChange=SystemClock.elapsedRealtime();
         if (!lastUiPackage.equals(getPackageName()) ||
             event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED) uiRevision++;
+        if (pendingUiCheck!=null && pendingUiResult!=null && !pendingUiResult.isDone()
+            && lastUiPackage.equals(pendingUiPackage)) {
+            uiWakeCount++;
+            main.removeCallbacks(pendingUiCheck);
+            main.postDelayed(pendingUiCheck,Math.max(0,earliestUiCheck-SystemClock.elapsedRealtime()));
+        }
     }
     @Override public void onInterrupt() {}
     @Override public boolean onUnbind(Intent intent) {
@@ -68,8 +96,13 @@ public final class PhoneAccess extends AccessibilityService {
     static JSONObject error(String message) { return response("ok",false,"error",message); }
     JSONObject perform(HubService session,String operation,JSONObject args,long budget) throws InterruptedException {
         CompletableFuture<JSONObject> result = new CompletableFuture<>();
-        long expires=SystemClock.elapsedRealtime()+budget;
+        long started=SystemClock.elapsedRealtime(),expires=started+budget;
+        final long[] uiStarted={0};
+        final int[] wakes={0};
         main.post(() -> {
+            clearUiCheck();
+            uiStarted[0]=SystemClock.elapsedRealtime();
+            wakes[0]=uiWakeCount;
             if (current!=this || !session.authorized() || SystemClock.elapsedRealtime()>=expires || result.isDone()) {
                 result.complete(error("Permission revoked or action expired"));
                 return;
@@ -77,11 +110,16 @@ public final class PhoneAccess extends AccessibilityService {
             try { execute(session,operation,args,result,expires); }
             catch (Exception failure) { result.complete(error("Android could not complete this action")); }
         });
-        try { return result.get(budget,TimeUnit.MILLISECONDS); }
+        JSONObject out;
+        try { out=result.get(budget,TimeUnit.MILLISECONDS); }
         catch (TimeoutException failure) {
-            result.complete(error("Action deadline reached"));
-            return error("Action deadline reached");
-        } catch (ExecutionException failure) { return error("Android could not complete this action"); }
+            out=error("Action deadline reached");
+            result.complete(out);
+        } catch (ExecutionException failure) { out=error("Android could not complete this action"); }
+        try { out.put("device_timing",response("total_ms",SystemClock.elapsedRealtime()-started,
+            "ui_queue_ms",uiStarted[0]==0?-1:uiStarted[0]-started,
+            "event_wakes",Math.max(0,uiWakeCount-wakes[0]))); } catch (JSONException ignored) {}
+        return out;
     }
     private boolean protectedPackage(String pkg) {
         return pkg.equals(getPackageName()) || pkg.equals("com.android.systemui")
@@ -501,7 +539,8 @@ public final class PhoneAccess extends AccessibilityService {
         long now=SystemClock.elapsedRealtime();
         long latest=Math.min(expires-1100,now+650);
         long delay=packageId.startsWith("com.android.chrome")?200:90;
-        main.postDelayed(() -> inspectAfterAction(session,action,packageId,result,latest),Math.max(0,Math.min(delay,latest-now)));
+        awaitUi(packageId,result,() -> inspectAfterAction(session,action,packageId,result,latest),
+            Math.max(0,Math.min(45,latest-now)),Math.max(0,Math.min(delay,latest-now)));
     }
     private void inspectAfterAction(HubService session,JSONObject action,String packageId,
                                     CompletableFuture<JSONObject> result,long latest) {
@@ -511,7 +550,8 @@ public final class PhoneAccess extends AccessibilityService {
         }
         long now=SystemClock.elapsedRealtime();
         if (now<latest && packageId.equals(lastUiPackage) && now-lastUiChange<90) {
-            main.postDelayed(() -> inspectAfterAction(session,action,packageId,result,latest),Math.min(90,latest-now));
+            awaitUi(packageId,result,() -> inspectAfterAction(session,action,packageId,result,latest),
+                Math.min(45,latest-now),Math.min(90,latest-now));
             return;
         }
         AccessibilityNodeInfo fresh=observationRoot();
@@ -624,8 +664,8 @@ public final class PhoneAccess extends AccessibilityService {
     private void startBatch(HubService session,JSONObject args,CompletableFuture<JSONObject> result,long expires) {
         JSONArray steps=args.optJSONArray("steps");
         String pkg=args.optString("package_id");
-        if (steps==null || steps.length()<1 || steps.length()>5 || !validPackage(pkg) || protectedPackage(pkg)) {
-            result.complete(failure("INVALID_ARGUMENT","Use 1–5 steps and an observed, non-protected package."));
+        if (steps==null || steps.length()<1 || steps.length()>8 || !validPackage(pkg) || protectedPackage(pkg)) {
+            result.complete(failure("INVALID_ARGUMENT","Use 1–8 steps and an observed, non-protected package."));
             return;
         }
         for (int i=0;i<steps.length();i++) {
@@ -634,6 +674,7 @@ public final class PhoneAccess extends AccessibilityService {
             String op=step.optString("op"),label=step.optString("label"),value=step.optString("text"),expect=step.optString("expect");
             if (!(op.equals("click") || op.equals("type") || op.equals("wait")) ||
                 label.trim().isEmpty() || label.length()>150 || expect.length()>150 ||
+                step.optInt("wait_ms",1800)<100 || step.optInt("wait_ms",1800)>4000 ||
                 (op.equals("type") && (value.isEmpty() || value.length()>500))) {
                 result.complete(failure("INVALID_ARGUMENT","Invalid batch step "+(i+1))); return;
             }
@@ -757,11 +798,12 @@ public final class PhoneAccess extends AccessibilityService {
             finishBatch(session,pkg,results,false,result,false,"Permission changed or batch deadline reached"); return;
         }
         if (i>=steps.length()) { finishBatch(session,pkg,results,inspect,result,true,""); return; }
-        long until=Math.min(expires-1200,SystemClock.elapsedRealtime()+1400);
-        attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until);
+        long stepStarted=SystemClock.elapsedRealtime();
+        long until=Math.min(expires-1200,stepStarted+steps.optJSONObject(i).optInt("wait_ms",1800));
+        attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until,stepStarted,0);
     }
     private void attemptBatchStep(HubService session,String pkg,JSONArray steps,int i,JSONArray results,
-                                  boolean inspect,CompletableFuture<JSONObject> result,long expires,long until) {
+                                  boolean inspect,CompletableFuture<JSONObject> result,long expires,long until,long stepStarted,int attempts) {
         if (result.isDone()) return;
         if (!session.authorized() || current!=this || SystemClock.elapsedRealtime()>=expires-1100) {
             finishBatch(session,pkg,results,false,result,false,"Permission changed or batch deadline reached"); return;
@@ -798,24 +840,27 @@ public final class PhoneAccess extends AccessibilityService {
         } finally { root.recycle(); }
         if (ambiguous) { finishBatch(session,pkg,results,false,result,false,"Ambiguous exact label at step "+(i+1)); return; }
         if (!found && SystemClock.elapsedRealtime()<until) {
-            main.postDelayed(() -> attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until),100); return;
+            awaitUi(pkg,result,() -> attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until,stepStarted,attempts+1),35,150); return;
         }
         if (!accepted) {
             String reason=incomplete?"Exact-label scan incomplete; uniqueness not verified at step "+(i+1):
                 found?"Action rejected; not retried":"Exact label not found at step "+(i+1);
             finishBatch(session,pkg,results,inspect,result,false,reason); return;
         }
-        JSONObject row=response("step",i+1,"op",op,"label",wanted,"action_accepted",true,"verified",op.equals("wait"),"resolver",resolver);
+        long dispatched=SystemClock.elapsedRealtime();
+        JSONObject row=response("step",i+1,"op",op,"label",wanted,"action_accepted",true,"verified",op.equals("wait"),"resolver",resolver,
+            "timing",response("search_and_action_ms",dispatched-stepStarted,"attempts",attempts+1,"verify_ms",0));
         if (!expect.isEmpty()) {
-            long verifyUntil=Math.min(expires-1200,SystemClock.elapsedRealtime()+1800);
-            main.postDelayed(() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,verifyUntil),180);
+            long verifyUntil=Math.min(expires-1200,dispatched+step.optInt("wait_ms",1800));
+            awaitUi(pkg,result,() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,verifyUntil,dispatched),35,120);
         } else {
             results.put(row);
-            main.postDelayed(() -> runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires),op.equals("wait")?0:180);
+            if (op.equals("wait")) main.post(() -> runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires));
+            else awaitUi(pkg,result,() -> runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires),45,120);
         }
     }
     private void verifyBatchStep(HubService session,String pkg,JSONArray steps,int i,JSONArray results,JSONObject row,
-                                 String expect,boolean inspect,CompletableFuture<JSONObject> result,long expires,long until) {
+                                 String expect,boolean inspect,CompletableFuture<JSONObject> result,long expires,long until,long dispatched) {
         if (result.isDone()) return;
         if (!session.authorized() || current!=this || SystemClock.elapsedRealtime()>=expires-1100) {
             results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; verification interrupted"); return;
@@ -831,12 +876,13 @@ public final class PhoneAccess extends AccessibilityService {
         } catch (RuntimeException failure) {
             results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; verification failed"); return;
         } finally { if (root!=null) root.recycle(); }
+        try { row.optJSONObject("timing").put("verify_ms",SystemClock.elapsedRealtime()-dispatched); } catch (JSONException ignored) {}
         if (verified) {
             try { row.put("verified",true); } catch (JSONException ignored) {}
             results.put(row);
             runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires);
         } else if (SystemClock.elapsedRealtime()<until) {
-            main.postDelayed(() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,until),100);
+            awaitUi(pkg,result,() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,until,dispatched),35,150);
         } else {
             results.put(row); finishBatch(session,pkg,results,inspect,result,false,"Action accepted but expected label did not appear; not retried");
         }

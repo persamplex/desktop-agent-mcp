@@ -34,3 +34,7 @@ Event-driven command wake-up when paired with the updated hub, with automatic fa
 ## Android 0.5.1
 
 Batch lookup now traverses Chrome's live accessibility tree directly rather than relying on Android's text-search API for virtual web nodes. Exact matching also considers accessible descriptions and editable hints, with Persian and bidirectional text normalization. Read-only waits stop at the first match; mutations require a unique match within a completed bounded scan, a freshly validated target, and the same foreground window. Ambiguity or a truncated uniqueness scan stops the batch without dispatching the click. The result identifies the native or tree resolver. Compatible with the existing 0.5 hub; no additional permissions or screenshots required.
+
+## Android 0.6.0
+
+Local workflows support up to eight known steps in the existing command deadline. Accessibility change events wake local wait/verification callbacks early, with a bounded timer fallback and per-step wait_ms (100–4000). The phone reports UI queue, execution, event wakes and step timing. No extra permissions. Hub trace distinguishes queue, device response, MCP return and between-call idle gaps without storing UI text or typed values. The latter is not a direct measurement of model inference.

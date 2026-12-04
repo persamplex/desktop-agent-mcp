@@ -65,3 +65,7 @@ Prefer android_observe on Android 0.4 or newer. It attempts standard accessibili
 ### Android 0.5 fast path
 
 The hub negotiates an event-driven pending WebSocket reply with Android 0.5. Enqueue wakes the connection through a local Unix datagram; if notification is unavailable, the next bounded heartbeat handles the request. Older clients are unchanged. `android_batch` runs up to five exact-label steps on the phone and `android_snapshot` supports optional revision-based subtree patches. Keep the existing task session and foreground/permission guards.
+
+### Android 0.6 diagnostics
+
+`android_trace(agent, limit=60)` reads bounded metadata-only timing events from the hub (volatile IPC storage, up to 24 hours / 2000 rows). Compare enqueue/dispatch/device_result/return timestamps and between_calls_ms. The between-call interval includes model, orchestration, gateway and transport overhead; it is not direct model inference timing. Device timing and step timing arrive with 0.6. Use up to eight known steps in android_batch with optional expected labels and wait_ms; the total ten-second hub deadline still applies.

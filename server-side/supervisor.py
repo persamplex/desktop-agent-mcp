@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch",
+    "android_snapshot", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace",
 )
 
 def annotate_device(device):
@@ -94,7 +94,7 @@ async def agent_preview_wait(agent:str,activity:Literal['thinking','mouse','scre
 
 from mcp.server.fastmcp import Image
 from mcp.types import TextContent, ImageContent
-from remote_actions import enqueue, poll, cancel, TaskRequired, wake
+from remote_actions import enqueue, poll, cancel, TaskRequired, wake, trace_read
 import base64
 
 ANDROID_BLOCKERS = {
@@ -450,21 +450,32 @@ class AndroidBatchStep(BaseModel):
     label: str
     text: str=""
     expect: str=""
+    wait_ms: int=1800
+
+@mcp.tool()
+async def android_trace(agent:str,limit:int=60)->dict:
+    """Read recent Android timing diagnostics (no UI text, typed values or screenshots). Queue, dispatch, device execution, MCP return and between-call idle gap; the latter includes agent and gateway latency, not pure model inference. Volatile retention up to 24h / 2000 events."""
+    if not 1<=limit<=200: return {"ok":False,"error":"Use limit 1–200"}
+    device,error=android_device(agent)
+    if error is not None: return error
+    return {"ok":True,"events":await asyncio.to_thread(trace_read,device["id"],limit)}
 
 @mcp.tool()
 async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=True)->dict:
-    """Android 0.5: run 1–5 exact-label steps locally in the observed foreground app. click/type require a unique actionable label; wait checks label presence. Optional expect verifies a post-action label before the next step. Stops on ambiguity, permission change, timeout or failed verification. No screenshot or blind coordinates; never retries dispatched inputs. Only use for explicitly authorized known sequences. Start a task first."""
-    if not 1<=len(steps)<=5 or len(package_id)>255 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+",package_id):
-        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an observed package ID and 1–5 steps"}
+    """Preferred Android 0.6 workflow: run up to eight exact-label steps locally (five on older clients) in the observed foreground app. Use known click/type/wait steps and expect labels instead of separate tool calls; wait_ms controls a bounded local wait. Do not query the same screen again after verified steps unless necessary. click/type require a unique actionable label; wait checks label presence. Optional expect verifies a post-action label before the next step. Stops on ambiguity, permission change, timeout or failed verification. No screenshot or blind coordinates; never retries dispatched inputs. Only use for explicitly authorized known sequences. Start a task first."""
+    if not 1<=len(steps)<=8 or len(package_id)>255 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+",package_id):
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an observed package ID and 1–8 steps"}
     normalized=[]
     for step in steps:
-        if not 1<=len(step.label.strip())<=150 or len(step.expect)>150 or (step.op=="type" and (not 1<=len(step.text)<=500 or any(ord(c)<32 and c not in '\n\t' for c in step.text))):
+        if not 1<=len(step.label.strip())<=150 or len(step.expect)>150 or not 100<=step.wait_ms<=4000 or (step.op=="type" and (not 1<=len(step.text)<=500 or any(ord(c)<32 and c not in '\n\t' for c in step.text))):
             return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Invalid step label, text or expected label"}
         normalized.append(step.model_dump())
     device,error=android_device(agent)
     if error is not None: return error
     if not device["info"].get("android_batch"):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.5"}
+    if not device["info"].get("android_workflow_v2") and (len(steps)>5 or any(s.wait_ms!=1800 for s in steps)):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.6 for extended workflows"}
     return await android_action(agent,"android_batch",{"package_id":package_id,"steps":normalized,"inspect_after":inspect_after,"label":"Running Android steps"})
 
 def android_observation_contents(result):

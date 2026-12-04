@@ -20,6 +20,7 @@ def db():
         conn.execute('CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, agent TEXT, created REAL, state TEXT, steps TEXT, idx INTEGER, attempt INTEGER, results TEXT, inflight TEXT, notice INTEGER DEFAULT 0)')
         conn.execute('CREATE TABLE IF NOT EXISTS notices(agent TEXT PRIMARY KEY, created REAL, text TEXT)')
         conn.execute("CREATE TABLE IF NOT EXISTS task_sessions (agent TEXT PRIMARY KEY, id TEXT NOT NULL, label TEXT NOT NULL, expires REAL NOT NULL, last_display REAL NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS trace_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, task TEXT NOT NULL, job TEXT NOT NULL, event TEXT NOT NULL, operation TEXT NOT NULL, stamp REAL NOT NULL, mono REAL NOT NULL, metrics TEXT NOT NULL)")
         now=time.time()
         conn.execute("DELETE FROM jobs WHERE created<?",(now-30,))
         conn.execute("DELETE FROM batches WHERE created<?",(now-30,))
@@ -31,6 +32,30 @@ def db():
         raise
     finally:
         conn.close()
+def trace(c,agent,event,job='',op='',metrics=None):
+    task=c.execute('SELECT id FROM task_sessions WHERE agent=?',(agent,)).fetchone()
+    tid=task[0] if task else ''
+    stamp=time.time(); mono=time.monotonic()
+    fields=dict(metrics or {})
+    if event=='enqueue' and tid:
+        previous=c.execute("SELECT mono FROM trace_events WHERE agent=? AND task=? AND event IN ('task_start','return') ORDER BY seq DESC LIMIT 1",(agent,tid)).fetchone()
+        if previous: fields['between_calls_ms']=round(max(0,mono-previous[0])*1000,1)
+    c.execute('INSERT INTO trace_events(agent,task,job,event,operation,stamp,mono,metrics) VALUES(?,?,?,?,?,?,?,?)',(agent,tid,job,event,op,stamp,mono,json.dumps(fields)))
+    c.execute("DELETE FROM trace_events WHERE stamp<? OR seq<= (SELECT MAX(seq)-2000 FROM trace_events)",(stamp-86400,))
+def trace_read(agent,limit=60):
+    with db() as c:
+        rows=c.execute("SELECT task,job,event,operation,stamp,mono,metrics FROM trace_events WHERE agent=? ORDER BY seq DESC LIMIT ?",(agent,limit)).fetchall()
+        return [dict(task_id=r[0],job_id=r[1],event=r[2],operation=r[3],timestamp=r[4],monotonic_ms=round(r[5]*1000,1),**json.loads(r[6])) for r in reversed(rows)]
+def numeric_metrics(source,keys):
+    if not isinstance(source,dict): return {}
+    return {k:round(source[k],2) for k in keys if type(source.get(k)) in (int,float) and -1<=source[k]<=120000}
+def trace_result(actual):
+    out={'ok':bool(actual.get('ok'))}
+    out.update(numeric_metrics(actual.get('device_timing'),('total_ms','ui_queue_ms','event_wakes')))
+    out.update(numeric_metrics(actual.get('link_timing'),('estimated_rtt_ms',)))
+    if isinstance(actual.get('results'),list):
+        out['steps']=[numeric_metrics(r.get('timing'),('search_and_action_ms','attempts','verify_ms')) for r in actual['results'][:8] if isinstance(r,dict)]
+    return out
 def notice(c,agent,label):
     c.execute('INSERT OR REPLACE INTO notices VALUES(?,?,?)',(agent,time.time(),label))
 def result_caption(op,result):
@@ -78,6 +103,7 @@ def task_begin(agent,label,lease=120):
             return {'ok':False,'error':'A task is already active; update or end that task first'}
         tid=secrets.token_hex(12)
         c.execute('INSERT INTO task_sessions VALUES(?,?,?,?,?)',(agent,tid,label[:65] or 'Thinking...',time.time()+lease,0))
+        trace(c,agent,'task_start')
         c.execute('DELETE FROM notices WHERE agent=?',(agent,))
         return {'ok':True,'task_id':tid,'state':'active','lease_seconds':lease}
 
@@ -95,6 +121,7 @@ def task_end(agent,tid,outcome):
         if not c.execute('SELECT 1 FROM task_sessions WHERE agent=? AND id=?',(agent,tid)).fetchone():
             return {'ok':False,'error':'Unknown or expired task'}
         if busy(c,agent): return {'ok':False,'error':'A command is still in flight; wait for its bounded result before ending'}
+        trace(c,agent,'task_end',metrics={'outcome':outcome})
         c.execute('DELETE FROM task_sessions WHERE agent=? AND id=?',(agent,tid))
         notice(c,agent,{'done':'Task complete','failed':'Task stopped','cancelled':'Task cancelled'}[outcome])
         return {'ok':True,'task_id':tid,'state':outcome}
@@ -120,6 +147,7 @@ def enqueue(agent,op,args,*,require_task=False):
         if require_task: renew_required_task(c,agent)
         jid=secrets.token_hex(12)
         c.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?,?)',(jid,agent,time.time(),'queued',op,json.dumps(args),None))
+        trace(c,agent,'enqueue',jid,op)
     wake(agent)
     return jid
 def enqueue_batch(agent,steps,*,require_task=False):
@@ -209,11 +237,14 @@ def heartbeat(agent,msg,reply):
             actual=clean_result(result.get('result',{}))
             previous=c.execute("SELECT operation FROM jobs WHERE id=? AND agent=? AND state='delivered'",(result['id'],agent)).fetchone()
             n=c.execute("UPDATE jobs SET state='done',result=?,args='{}' WHERE id=? AND agent=? AND state='delivered' AND created>?",(json.dumps(actual),result['id'],agent,time.time()-TIMEOUT)).rowcount
-            if n and previous: notice(c,agent,result_caption(previous[0],actual))
+            if n and previous:
+                trace(c,agent,'device_result',result['id'],previous[0],trace_result(actual))
+                notice(c,agent,result_caption(previous[0],actual))
         row=c.execute("SELECT id,operation,args,created FROM jobs WHERE agent=? AND state='queued' ORDER BY created LIMIT 1",(agent,)).fetchone()
         if row:
             jid,op,args,created=row
             c.execute("UPDATE jobs SET state='delivered',args='{}' WHERE id=?",(jid,))
+            trace(c,agent,'dispatch',jid,op,{'queue_ms':round(max(0,time.time()-created)*1000,1)})
             reply['remote_job']={'id':jid,'operation':op,'args':json.loads(args),'remaining_ms':max(0,int((created+TIMEOUT-time.time())*1000))}
             c.execute('DELETE FROM notices WHERE agent=?',(agent,))
         elif not reply.get('preview_job') and not reply.get('remote_job'):
@@ -231,15 +262,17 @@ def heartbeat(agent,msg,reply):
 def poll(jid):
     with db() as c:
         expire(c)
-        row=c.execute('SELECT state,result FROM jobs WHERE id=?',(jid,)).fetchone()
+        row=c.execute('SELECT state,result,agent,operation,created FROM jobs WHERE id=?',(jid,)).fetchone()
         if not row: return {'ok':False,'state':'timeout'}
-        state,raw=row
+        state,raw,agent,op,created=row
         if state=='done':
+            trace(c,agent,'return',jid,op,{'elapsed_ms':round(max(0,time.time()-created)*1000,1)})
             c.execute('DELETE FROM jobs WHERE id=?',(jid,))
-            return {'state':'done',**json.loads(raw or '{}')}
+            return {'state':'done',**json.loads(raw or '{}'),'trace_id':jid}
         if state in ('timeout','disabled'):
+            trace(c,agent,'return',jid,op,{'outcome':state,'elapsed_ms':round(max(0,time.time()-created)*1000,1)})
             c.execute('DELETE FROM jobs WHERE id=?',(jid,))
-            return {'ok':False,'state':state}
+            return {'ok':False,'state':state,'trace_id':jid}
         return {'state':state}
 def poll_batch(bid):
     with db() as c:

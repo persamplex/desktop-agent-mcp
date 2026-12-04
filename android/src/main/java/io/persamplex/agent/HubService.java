@@ -284,7 +284,7 @@ public final class HubService extends Service {
                         "native_supported",PhoneAccess.current!=null,"file_supported",false,"file_enabled",false,
                         "terminal_supported",false,"terminal_enabled",false,"client_version","android-"+BuildConfig.VERSION_NAME,
                         "android_app_tools",true,"android_find_elements",true,"android_observe",true,
-                        "android_fast_dispatch",true,"android_batch",true,"android_ui_cache",true,"task_state_supported",true,"overlay_visible",island!=null,
+                        "android_fast_dispatch",true,"android_batch",true,"android_ui_cache",true,"android_workflow_v2",true,"task_state_supported",true,"overlay_visible",island!=null,
                         "battery_exempt",getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
                     JSONObject beat=object("type","heartbeat","sent",sent,"info",info);
                     if (preview!=null) beat.put("preview_ack",preview);
@@ -318,6 +318,7 @@ public final class HubService extends Service {
                             PhoneAccess access=PhoneAccess.current;
                             JSONObject response=access==null ? object("ok",false,"error","Accessibility disconnected")
                                 : access.perform(this,op,args,budget);
+                            response.put("link_timing",object("estimated_rtt_ms",ping));
                             result=object("id",job.getString("id"),"result",response);
                         }
                     }
