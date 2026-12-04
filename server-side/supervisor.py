@@ -184,7 +184,7 @@ class BatchStep(BaseModel):
     y: int|None = None
     action: Literal['move','click'] = 'move'
     window_title: str = Field(default='',max_length=512)
-    text: str = Field(default='',max_length=500)
+    text: str = Field(default='',max_length=16000)
     title_contains: str = Field(default='',max_length=200)
     max_checks: int = Field(default=2,ge=1,le=3)
     screen: int = Field(default=0,ge=0,le=16)
@@ -199,7 +199,7 @@ def validate_steps(steps):
             if not re.fullmatch(r'@s[a-zA-Z0-9_-]+:e[0-9]+',step.ref_id): raise ValueError(f'Step {i+1}: qualified ref required')
             args={'ref_id':step.ref_id,'window_id':step.window_id,'inspect_after':True}
             if op=='native_type':
-                if not step.text or any(ord(c)<32 for c in step.text): raise ValueError(f'Step {i+1}: single-line text required')
+                if not step.text or any(ord(c)<32 and c not in '\n\r\t' for c in step.text): raise ValueError(f'Step {i+1}: literal text required')
                 args['text']=step.text
         elif op=='launch':
             if not step.app: raise ValueError(f'Step {i+1}: app required')
@@ -212,7 +212,7 @@ def validate_steps(steps):
                     raise ValueError(f'Step {i+1}: click requires exact window_title and preceding screen_info or wait_window; inspect screen before choosing coordinates')
                 args['window_title']=step.window_title
         elif op=='keyboard':
-            if not step.window_title or not step.text or any(ord(ch)<32 for ch in step.text):
+            if not step.window_title or not 1<=len(step.text)<=500 or any(ord(ch)<32 for ch in step.text):
                 raise ValueError(f'Step {i+1}: single-line text and exact foreground window title required')
             args={'text':step.text,'window_title':step.window_title}
         elif op=='wait_window':
@@ -323,9 +323,9 @@ async def agent_click_ref(agent:str,ref_id:str,window_id:str='',inspect_after:bo
 
 @mcp.tool()
 async def agent_type_ref(agent:str,ref_id:str,text:str,window_id:str='',inspect_after:bool=True)->dict:
-    """Type literal text into a native accessibility ref and inspect the resulting UI tree. No shortcuts or shell execution. Never use for secrets."""
-    if not re.fullmatch(r'@s[a-zA-Z0-9_-]+:e[0-9]+',ref_id) or not 1<=len(text)<=500 or any(ord(c)<32 for c in text):
-        return {'ok':False,'error':'Qualified ref and 1-500 characters of single-line text required'}
+    """Type literal text (including newlines and tabs, up to 16000 characters) into a native accessibility ref and inspect the resulting UI tree. No shortcuts or shell execution. Never use for secrets."""
+    if not re.fullmatch(r'@s[a-zA-Z0-9_-]+:e[0-9]+',ref_id) or not 1<=len(text)<=16000 or any(ord(c)<32 and c not in '\n\r\t' for c in text):
+        return {'ok':False,'error':'Qualified ref and 1-16000 characters of literal text required'}
     return await native_action(agent,'native_type',{'ref_id':ref_id,'text':text,'window_id':window_id[:100],'inspect_after':inspect_after,'label':'Typing into UI element'})
 
 @mcp.tool()
