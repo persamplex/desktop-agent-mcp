@@ -852,6 +852,8 @@ async def android_skill_run(agent:str,package_id:str,start:str,goal:str,start_se
     device,error=live_device(agent)
     if error is not None:return error
     if not device["info"].get("android_skills_v10"):return {"ok":False,"error":"Install Android 0.14"}
+    if device["info"].get("android_appmap_v15") and package_id=="com.android.chrome":
+        return {"ok":False,"error_code":"CONTEXT_REQUIRED","error":"Chrome label-only historical replay is disabled on 0.18. Use android_app_map_current, android_app_map_plan and android_app_map_run, or inspect live UI for explicitly guarded actions."}
     if package_id not in ui_skills.SAFE or not 1<=len(start)<=100 or not 1<=len(goal)<=100 or (skill_id and not re.fullmatch(r"[a-f0-9]{24}",skill_id)) or len(value)>150:return {"ok":False,"error":"Invalid skill or parameter"}
     plan=await asyncio.to_thread(_skill_plan,device["id"],package_id,start,goal,start_selected,goal_selected,skill_id,include_demonstrations)
     if not plan.get("ok"):return plan

@@ -86,7 +86,7 @@ Each app/version has exact structural states, parent/child IDs, a coarse context
 4. `android_app_map_plan(package_id,start_state,goal_state)`: up to three candidate routes, at most four clicks; no execution.
 5. `android_app_map_run(package_id,start_state,goal_state)`: explicitly authorized route only in known benign apps (Chrome, supported Clock and Calculator). Requires two observations, stable controls/states, no conflicting observed outcomes, and fresh exact state and target before each single native click. The entire expected state must be verified; no coordinates, guessed clicks or retries after uncertain dispatch. Stops on mismatch or permission loss. This is not permission to execute a suggested route autonomously. For other approved apps maps are advisory; the agent must inspect the current UI.
 
-This feature does not replace Reflex/Atlas or the existing verified-skill graph. It provides richer context and a separate safer routing interface; older label-only skills do not become context-verified automatically. No model/API is added.
+This feature does not replace Reflex/Atlas or the existing verified-skill graph. It provides richer context and a separate safer routing interface; older label-only skills do not become context-verified automatically. On 0.18, Chrome label-only historical skill replay is blocked; use contextual maps or explicitly inspected live actions. No model/API is added.
 
 ## Data lifetime and safeguards
 
