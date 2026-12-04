@@ -19,6 +19,7 @@ final class Island extends View implements SensorEventListener {
     String caption = "";
     String kind = "";
     int tint = 0xffa0aabf;
+    int eyeTint = tint;
     boolean online;
     final long start = SystemClock.uptimeMillis();
     long blinkAt = 2800;
@@ -97,8 +98,8 @@ final class Island extends View implements SensorEventListener {
             center += gazeX;
             cy += gazeY + (float)Math.sin(now/920d)*.65f;
             for (float x : new float[]{center-dist,center+dist}) {
-                rect(c,x-eyeW/2-2,cy-eyeH/2-2,x+eyeW/2+2,cy+eyeH/2+2,4,(tint & 0xffffff) | 0x19000000);
-                rect(c,x-eyeW/2,cy-eyeH/2,x+eyeW/2,cy+eyeH/2,eyeW/2,tint);
+                rect(c,x-eyeW/2-2,cy-eyeH/2-2,x+eyeW/2+2,cy+eyeH/2+2,4,(eyeTint & 0xffffff) | 0x19000000);
+                rect(c,x-eyeW/2,cy-eyeH/2,x+eyeW/2,cy+eyeH/2,eyeW/2,eyeTint);
             }
         } else {
             p.setColor(tint);

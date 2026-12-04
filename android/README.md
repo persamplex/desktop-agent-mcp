@@ -1,4 +1,4 @@
-# Android client (0.3)
+# Android client (0.3.1)
 
 Build with JDK 17, Gradle 8.9, and Android SDK Platform 35.
 

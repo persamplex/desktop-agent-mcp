@@ -31,6 +31,7 @@ public final class HubService extends Service {
     private volatile Island island;
     private int anchorX, anchorY; // Top-left of the idle island, independent of the expanded window.
     private int tint = 0xffa0aabf;
+    private int eyeTint = tint;
     private final Runnable idle = () -> render("", "");
 
     static JSONObject object(Object... fields) {
@@ -93,12 +94,22 @@ public final class HubService extends Service {
     boolean authorized() { return controlBlocker().isEmpty(); }
     private void transition(String label,int color) {
         status = label;
+        updateIsland(label,false,color,color);
+    }
+    private void connected(long ping) {
+        status = "Connected  |  "+ping+" ms";
+        int latencyColor = ping>300 ? 0xfffa697b : ping>100 ? 0xffffd166 : 0xff57e5b3;
+        updateIsland("Connected",true,0xff57e5b3,latencyColor);
+    }
+    private void updateIsland(String label,boolean online,int color,int eyes) {
         ui.post(() -> {
-            boolean changed = (tint != color);
+            boolean changed = tint != color;
             tint = color;
+            eyeTint = eyes;
             if (island != null) {
                 island.tint = tint;
-                island.online = label.startsWith("Connected");
+                island.eyeTint = eyeTint;
+                island.online = online;
                 if (changed) showActivity(label,"thinking",4000);
                 island.invalidate();
             }
@@ -121,6 +132,7 @@ public final class HubService extends Service {
         wm = getSystemService(WindowManager.class);
         island = new Island(this);
         island.tint = tint;
+        island.eyeTint = eyeTint;
         island.online = status.startsWith("Connected");
         position = new WindowManager.LayoutParams(dp(58),dp(26),WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT);
@@ -255,7 +267,7 @@ public final class HubService extends Service {
                         "monitors",new JSONArray().put(object("name","Android display","width",display.width(),"height",display.height())),
                         "preview_supported",true,"remote_supported",true,"remote_enabled",blocker.isEmpty(),"control_blocker",blocker,
                         "native_supported",PhoneAccess.current!=null,"file_supported",false,"file_enabled",false,
-                        "terminal_supported",false,"terminal_enabled",false,"client_version","android-0.3",
+                        "terminal_supported",false,"terminal_enabled",false,"client_version","android-0.3.1",
                         "android_app_tools",true,"android_find_elements",true,"overlay_visible",island!=null,
                         "battery_exempt",getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
                     JSONObject beat=object("type","heartbeat","sent",sent,"info",info);
@@ -265,7 +277,7 @@ public final class HubService extends Service {
                     JSONObject ack = wire.open(next(messages));
                     if (!"ack".equals(ack.getString("type")) || ack.getLong("sent")!=sent) throw new SecurityException();
                     long ping=SystemClock.elapsedRealtime()-sent;
-                    transition("Connected  |  "+ping+" ms",ping>300?0xfffa697b:ping>100?0xffffd166:0xff57e5b3);
+                    connected(ping);
                     preview=ack.optString("preview_job","");
                     if (!preview.matches("[a-f0-9]{24}")) preview=null;
                     JSONObject notice=ack.optJSONObject("activity");
