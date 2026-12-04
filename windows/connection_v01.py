@@ -18,7 +18,7 @@ class Window(QWidget):
         self.stop_event=threading.Event(); self.worker=None
         self.preview_acks=queue.SimpleQueue(); self.preview_enabled=False
         self.action_results=queue.SimpleQueue(); self.remote_enabled=False
-        self.file_enabled=False; self._wake_loop=None; self._wake_event=None
+        self.file_enabled=False; self.terminal_enabled=False; self._wake_loop=None; self._wake_event=None
         l=QVBoxLayout(self); l.setContentsMargins(30,26,30,26); l.setSpacing(14)
         title=QLabel('Desktop Agent Hub'); title.setStyleSheet('font-size:28px;font-weight:700'); l.addWidget(title)
         l.addWidget(QLabel('Encrypted device connection  |  v0.1'))
@@ -74,7 +74,7 @@ class Window(QWidget):
                     while not self.stop_event.is_set():
                         self._wake_event.clear()
                         sent=time.monotonic()
-                        message={'type':'heartbeat','sent':sent,'info':{'os':platform.system(),'release':platform.release(),'monitors':screens,'preview_supported':self.preview_enabled,'remote_supported':True,'remote_enabled':self.remote_enabled,'native_supported':__import__('native_actions').available(),'file_supported':True,'file_enabled':bool(self.file_enabled and self.remote_enabled),'client_version':'0.19'}}
+                        message={'type':'heartbeat','sent':sent,'info':{'os':platform.system(),'release':platform.release(),'monitors':screens,'preview_supported':self.preview_enabled,'remote_supported':True,'remote_enabled':self.remote_enabled,'native_supported':__import__('native_actions').available(),'file_supported':True,'file_enabled':bool(self.file_enabled and self.remote_enabled),'terminal_supported':True,'terminal_enabled':bool(self.terminal_enabled and self.remote_enabled),'client_version':'0.20'}}
                         try: message['preview_ack']=self.preview_acks.get_nowait()
                         except queue.Empty: pass
                         try: message['action_result']=self.action_results.get_nowait()

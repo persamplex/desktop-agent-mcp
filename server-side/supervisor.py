@@ -320,5 +320,26 @@ async def agent_file_edit(agent:str,path:str,mode:Literal['create','replace','re
         return {'ok':False,'error':'Exact nonempty UTF-8 search text required'}
     return await file_action(agent,'file_edit',{'path':path,'mode':mode,'content':content,'encoding':encoding,'expected_revision':expected_revision,'find':find,'offset':offset,'remove_bytes':remove_bytes,'label':'Editing local file'})
 
+async def terminal_action(agent,op,args):
+    d=agent_status(agent)
+    if d.get('state')!='online': return {'ok':False,'error':'Device offline'}
+    info=d.get('info',{})
+    if not info.get('terminal_supported'): return {'ok':False,'error':'Client v0.20 terminal upgrade required'}
+    if not info.get('remote_enabled') or not info.get('terminal_enabled'):
+        return {'ok':False,'error':'Enable Full CMD access locally first'}
+    return await execute_action(agent,op,args)
+
+@mcp.tool()
+async def agent_terminal(agent:str,shell:Literal['cmd','powershell']='cmd')->dict:
+    """Open a visible empty CMD or PowerShell terminal on the enrolled Windows device. Requires separately granted local Full CMD access. Does not elevate privileges."""
+    return await terminal_action(agent,'terminal_open',{'shell':shell,'label':'Opening '+shell})
+
+@mcp.tool()
+async def agent_command(agent:str,command:str,cwd:str='')->dict:
+    """Run one explicitly authorized CMD command line under the logged-in Windows account. Full CMD syntax is supported; this is powerful remote administration, not a sandbox. Requires separately granted Full CMD access and a trusted private gateway. Returns stdout, stderr, exit code and duration. No automatic elevation, interactive input, or automatic retry. Existing 10-second transport deadline applies; output is bounded. An interrupted or timed-out command may have changed the device. Inspect before retrying. Do not send unrelated credentials or commands outside the user's authorization."""
+    if not isinstance(command,str) or not command.strip() or len(command)>4096 or any(c in command for c in ('\x00','\r','\n')) or len(cwd)>4096 or '\x00' in cwd:
+        return {'ok':False,'error':'Expected one CMD command line, up to 4096 characters'}
+    return await terminal_action(agent,'terminal_command',{'command':command,'cwd':cwd,'label':'Running CMD command'})
+
 if __name__=='__main__': mcp.run(transport='streamable-http')
 

@@ -1,11 +1,11 @@
 # Desktop Agent MCP
 
-A self-hosted desktop-control hub for explicitly enrolled, locally authorized devices. The Windows client includes a compact settings panel, Dynamic Island activity indicator, native accessibility snapshots and file operations.
+A self-hosted desktop-control hub for explicitly enrolled, locally authorized devices. The Windows client includes a compact settings panel, Dynamic Island activity indicator, native accessibility snapshots, file operations and opt-in full CMD administration.
 
 ## Layout
 
-- [windows](windows/) — Windows client, packaging scripts and tests (v0.19).
-- [server-side](server-side/) — Dockerized WebSocket hub and MCP supervisor (v0.13).
+- [windows](windows/) — Windows client, packaging scripts and tests (v0.20).
+- [server-side](server-side/) — Dockerized WebSocket hub and MCP supervisor (v0.14).
 - [android](android/) — reserved for the future Android client.
 
 ## Quick start
@@ -16,6 +16,6 @@ Read each platform's README for setup details. No personal server address, live 
 
 ## Security
 
-Remote desktop and file access are powerful permissions. Both default to off on a fresh Windows configuration, are saved for a particular server and key, and can be revoked locally. Use a trusted private MCP gateway and TLS (`wss://`) for network deployment. The existing challenge-response protocol and broad file access have not undergone an independent security audit. Keep the supervisor private, and keep the server volume and device keys secure.
+Remote desktop, file access and full CMD execution are powerful permissions. All default to off on a fresh Windows configuration, are saved for a particular server and key, and can be revoked locally. Full CMD access has a separate confirmation and grants the trusted gateway the ability to execute commands with the privileges of the current Windows account. It is not a sandbox. Keep the supervisor bound to localhost or a private network behind your authenticated, access-controlled MCP gateway. Only grant terminal access to administrators you trust completely. Use a trusted private MCP gateway and TLS (`wss://`) for network deployment. The existing challenge-response protocol and broad file access have not undergone an independent security audit. Keep the supervisor private, and keep the server volume and device keys secure.
 
 The upstream Agent Desktop engine is a separate dependency from vercel-labs/agent-desktop. Respect its license and the licenses of the packaged libraries when distributing binaries.

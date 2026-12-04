@@ -25,6 +25,11 @@ def notice(c,agent,label):
     c.execute('INSERT OR REPLACE INTO notices VALUES(?,?,?)',(agent,time.time(),label))
 def result_caption(op,result):
     labels={'mouse':'Mouse moved' if result.get('action')=='move' else 'Mouse input sent','keyboard':'Text entered','launch':'App launch requested','screen_info':'Window inspected','wait_window':'Window found','screenshot':'Screenshot captured','native_snapshot':'UI inspected','native_click':'Element clicked','native_type':'Text entered','native_windows':'Windows listed','native_status':'Native engine checked','file_read':'File read','file_edit':'File saved'}
+    if op=='terminal_command':
+        if result.get('permission_revoked'): return 'CMD permission revoked'
+        if result.get('timed_out'): return 'CMD timed out'
+        return 'CMD finished' if result.get('ok') else 'CMD failed'
+    if op=='terminal_open': return 'Terminal launch requested' if result.get('ok') else 'Terminal launch failed'
     if not result.get('ok'):
         failures={'native_click':'Click failed','native_type':'Typing failed','native_snapshot':'Inspect failed','file_read':'File read failed','file_edit':'File edit failed','wait_window':'Window not found','mouse':'Mouse action stopped','keyboard':'Typing stopped','launch':'Launch failed'}
         return failures.get(op,'Step failed')
@@ -120,6 +125,8 @@ def heartbeat(agent,msg,reply):
             return
         if not msg.get('info',{}).get('file_enabled'):
             c.execute("UPDATE jobs SET state='disabled',args='{}' WHERE agent=? AND operation IN ('file_read','file_edit') AND state IN ('queued','delivered')",(agent,))
+        if not msg.get('info',{}).get('terminal_enabled'):
+            c.execute("UPDATE jobs SET state='disabled',args='{}' WHERE agent=? AND operation IN ('terminal_open','terminal_command') AND state IN ('queued','delivered')",(agent,))
         result=msg.get('action_result')
         b=c.execute("SELECT id,created,steps,idx,attempt,results,inflight FROM batches WHERE agent=? AND state='running'",(agent,)).fetchone()
         if b:

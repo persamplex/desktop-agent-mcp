@@ -1,4 +1,4 @@
-# Windows client (v0.19)
+# Windows client (v0.20)
 
 Run from source on Windows with Python 3.13:
 
@@ -13,7 +13,7 @@ For native accessibility, install the upstream Agent Desktop engine (the tested 
 
 Run `build_exe.bat`. PyInstaller embeds Python, Qt, crypto and the native Agent Desktop executable. It builds in a temporary staging directory and runs an offline smoke test with restricted PATH and temporary app-data directories. A successful build writes `dist/standalone-test.json` and prints the final EXE path. If the previous EXE is running, the new one receives a unique filename.
 
-End users should not need Python, Node.js or npm installed. The v0.19 build passed the restricted-PATH smoke test on Windows; a clean Windows VM test remains recommended. The binary is unsigned. Review upstream Apache-2.0 engine attribution and bundled-library redistribution obligations before publishing.
+End users should not need Python, Node.js or npm installed. The v0.19 build passed the restricted-PATH smoke test on Windows; v0.20 must be rebuilt and verified on Windows before distribution. A clean Windows VM test remains recommended. The binary is unsigned. Review upstream Apache-2.0 engine attribution and bundled-library redistribution obligations before publishing.
 
 ## Setup
 
@@ -26,3 +26,13 @@ Use only a private trusted gateway and an authenticated TLS endpoint. File acces
 `py -m unittest test_file_actions test_native_actions`
 
 The build also runs the packaged application's `--self-test` mode (Qt rendering, encryption, websocket imports, and bundled engine status).
+
+## Full CMD access (v0.20)
+
+In Permissions, enable **Full CMD access** and explicitly accept the warning. This is separate from desktop and file access, and is off until the user grants it. It is stored for the current server and device credential, and can be revoked using the switch. Disconnecting or changing the endpoint/key revokes active command authorization as appropriate. Turning off remote desktop control also disables terminal access.
+
+This permission is powerful: it allows the trusted private gateway to execute CMD commands under the Windows account running the client, including running programs and modifying or deleting data accessible to that account. It does not automatically request elevation. It is not a sandbox or a per-command approval system. Do not grant access to an untrusted gateway or user.
+
+The server exposes `agent_terminal` to open a visible CMD or PowerShell window and `agent_command` to run a noninteractive CMD command line and return stdout, stderr, exit code, duration and timeout status. Full CMD syntax is supported; requests are bounded by the current ten-second transport deadline and output limits. The working directory defaults to the current user's home directory. A command can have side effects even if it times out. The implementation uses a Windows Job Object to stop attached subprocesses on completion or revocation; it is not a guarantee of undoing actions or stopping processes outside that job. Do not automatically retry uncertain commands.
+
+The new terminal implementation has passed source syntax and command-validation tests, but real Windows command execution is pending the v0.20 build and local permission grant.

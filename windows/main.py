@@ -1,11 +1,12 @@
 import sys, math, random, time, re, json, ctypes, hashlib
-from PySide6.QtWidgets import QCheckBox,QMenu,QSystemTrayIcon,QSizePolicy
+from PySide6.QtWidgets import QCheckBox,QMenu,QSystemTrayIcon,QSizePolicy,QMessageBox
 from PySide6.QtGui import QAction,QIcon,QPixmap
 from settings_store import save_key,load_key
 from config_store import settings
 from ui_helpers import help_button,DisplayCombo
 from app_icon import app_icon
 import native_actions
+import terminal_actions
 import local_actions
 import file_actions
 from PySide6.QtGui import QCursor
@@ -373,7 +374,7 @@ class ToggleSwitch(QCheckBox):
 class Window(ConnectionWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Desktop Agent Hub | 0.19')
+        self.setWindowTitle('Desktop Agent Hub | 0.20')
         self.prefs=settings('Connection')
         self._quitting=False
         self.setStyleSheet('')
@@ -467,10 +468,14 @@ class Window(ConnectionWindow):
         permission_layout.addWidget(self.remote_checkbox)
         self.permission_divider=divider=QFrame(); divider.setObjectName('divider'); divider.setFixedHeight(1); permission_layout.addWidget(divider)
         permission_layout.addWidget(self.file_checkbox)
+        self.terminal_checkbox=ToggleSwitch('Full CMD access',trailing=True)
+        self.terminal_checkbox.setToolTip('Allows full CMD command execution as your Windows account. Trusted administrators can read, modify or delete data and run programs. Saved for this server and device.')
+        permission_layout.addWidget(self.terminal_checkbox)
         self.layout().addWidget(permission_card)
         self.restore_permissions()
         self.remote_checkbox.toggled.connect(self.set_remote_enabled)
         self.file_checkbox.toggled.connect(self.set_file_enabled)
+        self.terminal_checkbox.toggled.connect(self.set_terminal_enabled)
         self.url.textEdited.connect(self.revoke_permissions)
         self.key.textEdited.connect(self.revoke_permissions)
         self.events.action.connect(self.remote_action)
@@ -526,7 +531,7 @@ class Window(ConnectionWindow):
         section_font=QFont(app_font); section_font.setPixelSize(13); section_font.setWeight(QFont.Weight.DemiBold)
         for label in (self.overlay_title,self.permission_title):
             label.setFont(section_font); label.setStyleSheet('QLabel { color: #eff4fa; background: transparent; }')
-        for toggle in (self.remember_key,self.auto_connect,self.remote_checkbox,self.file_checkbox):
+        for toggle in (self.remember_key,self.auto_connect,self.remote_checkbox,self.file_checkbox,self.terminal_checkbox):
             toggle.setFont(app_font)
             toggle.setStyleSheet('QCheckBox { background: transparent; color: #e7edf5; }')
             toggle.setMinimumHeight(max(26,toggle.fontMetrics().height()+8))
@@ -558,13 +563,18 @@ class Window(ConnectionWindow):
         self.remote_checkbox.setChecked(self.remote_enabled)
         self.file_checkbox.setEnabled(self.remote_enabled)
         self.file_checkbox.setChecked(self.file_enabled)
+        self.terminal_enabled=bool(self.remote_enabled and self.prefs.value('full_terminal_permission',False,type=bool))
+        self.terminal_checkbox.setEnabled(self.remote_enabled)
+        self.terminal_checkbox.setChecked(self.terminal_enabled)
     def persist_permissions(self):
         identity=self.permission_identity()
         self.prefs.setValue('permission_identity',identity)
         self.prefs.setValue('remote_permission',bool(identity and self.remote_enabled))
         self.prefs.setValue('file_permission',bool(identity and self.remote_enabled and self.file_enabled))
+        self.prefs.setValue('full_terminal_permission',bool(identity and self.remote_enabled and self.terminal_enabled))
         self.prefs.sync()
     def revoke_permissions(self,*_):
+        self.terminal_checkbox.setChecked(False)
         self.file_checkbox.setChecked(False)
         self.remote_checkbox.setChecked(False)
         self.remote_enabled=False; self.file_enabled=False
@@ -572,6 +582,7 @@ class Window(ConnectionWindow):
         self.prefs.remove('permission_identity')
         self.prefs.setValue('remote_permission',False)
         self.prefs.setValue('file_permission',False)
+        self.prefs.setValue('full_terminal_permission',False)
         self.prefs.sync()
         self.wake_connection()
     def save_preferences(self,*_):
@@ -683,11 +694,25 @@ class Window(ConnectionWindow):
             self.remote_checkbox.setChecked(False)
             return
         self.file_checkbox.setEnabled(self.remote_enabled)
-        if not self.remote_enabled: self.file_checkbox.setChecked(False)
+        self.terminal_checkbox.setEnabled(self.remote_enabled)
+        if not self.remote_enabled:
+            self.file_checkbox.setChecked(False)
+            self.terminal_checkbox.setChecked(False)
         self.persist_permissions()
         self.wake_connection()
     def set_file_enabled(self,enabled):
         self.file_enabled=bool(enabled and self.remote_enabled and self.permission_identity())
+        self.persist_permissions()
+        self.wake_connection()
+    def set_terminal_enabled(self,enabled):
+        if enabled and not self.terminal_enabled:
+            accepted=QMessageBox.question(self,'Allow full CMD access?',
+                'This permits the trusted gateway to execute CMD commands as your Windows account, including modifying files and launching programs. No administrator elevation is granted automatically. Enable only if you trust the gateway. Your choice is saved until revoked.',
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+            if accepted!=QMessageBox.StandardButton.Yes:
+                self.terminal_checkbox.setChecked(False)
+                return
+        self.terminal_enabled=bool(enabled and self.remote_enabled and self.permission_identity())
         self.persist_permissions()
         self.wake_connection()
     def record_activity(self,text):
@@ -702,7 +727,7 @@ class Window(ConnectionWindow):
             jid=job['id']; operation=job['operation']; args=job['args']
             remaining=max(0,min(10000,int(job.get('remaining_ms',0))))
         except (ValueError,TypeError,KeyError): return
-        if not self.remote_enabled or remaining<350 or (operation.startswith("file_") and not self.file_enabled):
+        if not self.remote_enabled or remaining<350 or (operation.startswith("file_") and not self.file_enabled) or (operation.startswith("terminal_") and not self.terminal_enabled):
             self.submit_action_result({'id':jid,'result':{'ok':False,'error':'Disabled or expired'}}); return
         kind={'mouse':'mouse','keyboard':'keyboard','screen_info':'screen_info','screenshot':'screen_view','launch':'thinking','native_snapshot':'screen_info','native_windows':'screen_info','native_status':'thinking','native_click':'mouse','native_type':'keyboard','file_read':'screen_info','file_edit':'keyboard'}.get(operation,'thinking')
         label={'mouse':'Controlling mouse','keyboard':'Typing','screen_info':'Reading screen','screenshot':'Viewing screen','launch':'Opening app','file_read':'Reading file','file_edit':'Editing file'}.get(operation,'Thinking...')
@@ -714,6 +739,14 @@ class Window(ConnectionWindow):
         def perform():
             if not self.remote_enabled or time.monotonic()>=deadline:
                 result={'ok':False,'error':'Disabled or expired'}
+            elif operation.startswith('terminal_'):
+                def terminal_worker():
+                    try:
+                        result=terminal_actions.execute(operation,args,deadline-.3,lambda: bool(self.remote_enabled and self.terminal_enabled and not self.stop_event.is_set()))
+                    except Exception as e: result={'ok':False,'error':str(e)[:200]}
+                    self.submit_action_result({'id':jid,'result':result})
+                __import__('threading').Thread(target=terminal_worker,daemon=True,name='terminal-operation').start()
+                return
             elif operation.startswith('file_'):
                 def file_worker():
                     try:
@@ -735,7 +768,7 @@ class Window(ConnectionWindow):
                 try: result=local_actions.execute(operation,args)
                 except Exception as e: result={'ok':False,'error':str(e)[:200]}
             self.submit_action_result({'id':jid,'result':result})
-        QTimer.singleShot(0 if operation.startswith(('native_','file_')) else 200,perform)
+        QTimer.singleShot(0 if operation.startswith(('native_','file_','terminal_')) else 200,perform)
     def remote_preview(self,payload):
         try:
             item=json.loads(payload)
