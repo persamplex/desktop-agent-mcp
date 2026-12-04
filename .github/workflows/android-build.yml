@@ -62,11 +62,18 @@ jobs:
             apk=DesktopAgentHub-Android.apk
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
-            gradle -p android --no-daemon assembleDebug
+            targets=(assembleDebug)
+            if [[ "$RELEASE_BRANCH" == true ]]; then targets+=(assembleRelease); fi
+            gradle -p android --no-daemon "${targets[@]}"
             apk=DesktopAgentHub-Android-debug.apk
             debug=(android/build/outputs/apk/debug/*-debug.apk)
             [[ ${#debug[@]} == 1 && -f "${debug[0]}" ]]
             cp "${debug[0]}" "release-files/$apk"
+            if [[ "$RELEASE_BRANCH" == true ]]; then
+              unsigned=(android/build/outputs/apk/release/*-release-unsigned.apk)
+              [[ ${#unsigned[@]} == 1 && -f "${unsigned[0]}" ]]
+              cp "${unsigned[0]}" release-files/DesktopAgentHub-Android-unsigned.apk
+            fi
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
           "$sdk_tools/apksigner" verify --min-sdk-version 30 "release-files/$apk"
@@ -74,7 +81,7 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
           cd release-files
-          sha256sum "$apk" > SHA256SUMS.txt
+          sha256sum *.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: DesktopAgentHub-Android
