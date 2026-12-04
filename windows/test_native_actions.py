@@ -5,7 +5,7 @@ class Fake(Engine):
     def __init__(self):
         super().__init__(); self.n=0; self.active=True; self.tab='New file'; self.focused=True; self.value=''; self.sent=[]
     def start(self,*args):
-        self.names.add('desktop_set_value'); self.schemas['desktop_set_value']={'properties':{'value':{}}}
+        self.names.update(('desktop_set_value','desktop_focus','desktop_select','desktop_press')); self.schemas['desktop_set_value']={'properties':{'value':{}}}
     def foreground_matches(self,*args): return self.active
     def call(self,tool,args,deadline,permitted):
         self.sent.append((tool,dict(args)))
@@ -17,6 +17,9 @@ class Fake(Engine):
         if tool=='desktop_type':
             assert args['ref_id']==f'@s{self.n}:e1'
             self.value+=args['text']; return {'ok':True}
+        if tool=='desktop_focus': self.focused=True; return {'ok':True}
+        if tool=='desktop_select': return {'ok':True}
+        if tool=='desktop_press': return {'ok':True}
         if tool=='desktop_click': return {'ok':True}
         raise AssertionError(tool)
 
@@ -49,6 +52,25 @@ class FocusTests(unittest.TestCase):
         ref=self.observe(); self.e.active=False; self.assertFalse(self.type(ref)['ok']); self.assertEqual(self.e.value,'')
     def test_unfocused_element(self):
         ref=self.observe(); self.e.focused=False; self.assertFalse(self.type(ref)['ok']); self.assertEqual(self.e.value,'')
+    def test_focus_then_type(self):
+        self.e.focused=False; ref=self.observe()
+        result=self.e.execute('native_focus',{'window_id':'w-1','ref_id':ref},self.deadline,self.permitted)
+        self.assertTrue(result['ok'],result)
+        self.assertTrue(self.type(next(iter(self.e.refs)))['ok'])
+    def test_select_all(self):
+        ref=self.observe()
+        result=self.e.execute('native_select_all',{'window_id':'w-1','ref_id':ref},self.deadline,self.permitted)
+        self.assertTrue(result['ok'],result)
+        self.assertIn(('desktop_press',{'combo':'ctrl+a','window_id':'w-1'}),self.e.sent)
+    def test_select_all_unfocused(self):
+        self.e.focused=False; ref=self.observe()
+        result=self.e.execute('native_select_all',{'window_id':'w-1','ref_id':ref},self.deadline,self.permitted)
+        self.assertFalse(result['ok']); self.assertNotIn('desktop_press',[x[0] for x in self.e.sent])
+    def test_select_option(self):
+        ref=self.observe()
+        result=self.e.execute('native_select',{'window_id':'w-1','ref_id':ref,'value':'Option A'},self.deadline,self.permitted)
+        self.assertTrue(result['ok'],result)
+        self.assertEqual(next(a for t,a in self.e.sent if t=='desktop_select')['value'],'Option A')
     def test_click_snapshot(self):
         ref=self.observe(); r=self.e.execute('native_click',{'ref_id':ref,'window_id':'w-1'},self.deadline,self.permitted)
         self.assertTrue(r['ok']); self.assertTrue(r['inspection']['ok']); self.assertEqual([x[0] for x in self.e.sent],['desktop_snapshot','desktop_click','desktop_snapshot'])
