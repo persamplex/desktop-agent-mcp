@@ -1,6 +1,6 @@
 import os,sys,unittest
 sys.path.insert(0,os.path.dirname(os.path.dirname(__file__)))
-from app_map_planner import plan
+from app_map_planner import plan,valid_package_id
 def ident(i):return f"{i:032x}"
 def state(i,controls,stable=True):
  return {"id":ident(i),"stable":stable,"nodes":[{"id":ident(k),"label":label,"clickable":True,"stable":s} for k,label,s in controls]}
@@ -12,6 +12,14 @@ class MapTests(unittest.TestCase):
   self.edges=[edge(1,11,2),edge(2,13,3),edge(1,12,4),edge(4,14,3)]
  def route(self,execution=False):
   return plan({"states":self.states,"edges":self.edges},ident(1),ident(3),execution)
+ def test_package_ids(self):
+  for p in ("org.telegram.messenger","com.instagram.android","com.android.chrome","com.miui.calculator","org.example.app_2"):
+   self.assertTrue(valid_package_id(p),p)
+  for p in ("com/android/chrome","com..example","com.example-unsafe","com","",None,"a."+"b"*256):
+   self.assertFalse(valid_package_id(p),p)
+ def test_partial_never_replay(self):
+  self.states[0]["partial"]=True
+  self.assertTrue(self.route()["requires_validation"]);self.assertFalse(self.route(True)["ok"])
  def test_alternatives_and_composition(self):
   result=self.route(True);self.assertTrue(result["ok"]);self.assertEqual(len(result["alternatives"]),2);self.assertEqual(len(result["route"]),2)
  def test_candidate_only_advisory(self):

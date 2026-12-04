@@ -760,7 +760,7 @@ async def _app_map_call(agent,operation,args,auto_task=True):
     return result
 
 def _map_pkg(p):
-    return isinstance(p,str) and len(p)<=255 and bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+",p))
+    return app_map_planner.valid_package_id(p)
 
 def _map_id(s):
     return bool(re.fullmatch(r"[a-f0-9]{32}",s))

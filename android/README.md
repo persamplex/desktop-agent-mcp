@@ -88,3 +88,6 @@ Replaces Teach a clock route with Learning Lab app approval, continuous foregrou
 
 ### 0.18.1 — automatic memory and remembered authorization
 Adaptive learning, filtered foreground structural learning and on-demand map sharing default to on. No app picker; sensitive/protected branches and ineligible apps remain excluded. Local switches can still be disabled and remain saved. App map capacity is 48 apps. An explicitly approved screen-control grant is remembered for the exact authenticated endpoint and device key; another pairing, local revocation or Accessibility revocation invalidates it. Existing 0.18.0 grants need one fresh confirmation. The UI adds lightweight motion/ripples and improves scheduling; live speed and coverage require device testing. No server update is required.
+
+### 0.18.2 — generic navigation extraction
+Package-independent fixed navigation descriptions and recognized tab/menu IDs, breadth-first bounded scans and partial advisory maps. Catalog reports safe-control coverage, including scans with no retained controls. Partial states are not executable. Sensitive/content filters and local revocation remain. Server 0.18.2 fixes package ID validation. New JVM policy tests run before APK compilation.

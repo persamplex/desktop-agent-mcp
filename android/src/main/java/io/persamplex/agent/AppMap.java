@@ -191,14 +191,28 @@ final class AppMap {
     }
     private static boolean clock(String pkg){return pkg.equals("com.android.deskclock")||pkg.equals("com.google.android.deskclock");}
     private static boolean clockTab(String label){return Arrays.asList("alarm","timer","stopwatch","world clock").contains(label);}
+    private static final class ScanItem {
+        final AccessibilityNodeInfo node;final String parent,ancestry;final boolean trusted;final int depth;
+        ScanItem(AccessibilityNodeInfo n,String p,String a,boolean t,int d){node=n;parent=p;ancestry=a;trusted=t;depth=d;}
+    }
     static Frame capture(AccessibilityNodeInfo root,String pkg,long deadline){
         Frame f=new Frame(pkg,root.getWindowId());
-        try{walk(root,f,"","",false,0,deadline);f.finish();return f;}
-        catch(RuntimeException e){f.incomplete=true;f.id="";return f;}
+        ArrayDeque<ScanItem> queue=new ArrayDeque<>();
+        queue.add(new ScanItem(AccessibilityNodeInfo.obtain(root),"","",false,0));
+        try{
+            while(!queue.isEmpty()){
+                if(f.visited>=500||SystemClock.elapsedRealtime()>=deadline){f.incomplete=true;break;}
+                ScanItem item=queue.removeFirst();f.visited++;
+                try{walkOne(item,f,queue,deadline);}finally{item.node.recycle();}
+            }
+            f.finish();return f;
+        }catch(RuntimeException e){f.incomplete=true;f.id="";return f;}
+        finally{while(!queue.isEmpty())queue.removeFirst().node.recycle();}
     }
-    private static void walk(AccessibilityNodeInfo n,Frame f,String parent,String ancestry,boolean trusted,int depth,long deadline){
-        if(f.incomplete)return;
-        if(++f.visited>500||depth>26||SystemClock.elapsedRealtime()>=deadline){f.incomplete=true;return;}
+    private static void walkOne(ScanItem item,Frame f,ArrayDeque<ScanItem> queue,long deadline){
+        AccessibilityNodeInfo n=item.node;
+        String parent=item.parent,ancestry=item.ancestry;boolean trusted=item.trusted;int depth=item.depth;
+        if(depth>26){f.incomplete=true;return;}
         if(n.getWindowId()!=f.window||!f.pkg.equals(String.valueOf(n.getPackageName()))||sensitive(n)||!n.isVisibleToUser())return;
         String r=role(n);
         if(excludedBranch(n,f.pkg,r))return;
@@ -215,6 +229,7 @@ final class AppMap {
         // resource controls, native navigation container descendants, or the
         // four known clock tabs. Web/list branches were already excluded.
         boolean generic=!chrome(f.pkg)&&StructuralPolicy.genericNavigation(r,description,n.getChildCount()==0);
+        if(!chrome(f.pkg)&&n.getChildCount()==0&&r.endsWith("Button")&&!StructuralPolicy.description(label).isEmpty())generic=true;
         // Generic semantic controls are candidates for the app graph, not
         // new replay permissions. Known static IDs cover unlabeled icon tabs.
         boolean control=click&&!label.isEmpty()&&((nativeControl||r.equals("android.view.View")||r.equals("android.widget.ImageView"))&&
@@ -225,10 +240,16 @@ final class AppMap {
             f.add(new Node(key,control?label:"",r,parent,id,control,control&&n.isSelected()),n);
             next=key;chain="";
         }else if(!r.equals("custom")){chain=ancestry+"/"+r;if(chain.length()>200)chain=chain.substring(chain.length()-200);}
-        for(int i=0;i<n.getChildCount();i++){
-            if(f.incomplete)return;
-            AccessibilityNodeInfo child=n.getChild(i);if(child==null)continue;
-            try{walk(child,f,next,chain,trusted||structural,depth+1,deadline);}finally{child.recycle();}
+        // Breadth-first traversal finds toolbar and bottom tabs before
+        // expensive nested content. On an oversized container, sample both
+        // ends without interpreting or persisting child positions.
+        int count=n.getChildCount(),limit=Math.min(count,48);
+        if(count>limit)f.incomplete=true;
+        for(int i=0;i<limit;i++){
+            if(f.visited+queue.size()>=500||SystemClock.elapsedRealtime()>=deadline){f.incomplete=true;break;}
+            int index=count<=limit||i<limit/2?i:count-(limit-i);
+            AccessibilityNodeInfo child=n.getChild(index);if(child==null)continue;
+            queue.addLast(new ScanItem(child,next,chain,trusted||structural,depth+1));
         }
     }
     synchronized String observe(Frame f){

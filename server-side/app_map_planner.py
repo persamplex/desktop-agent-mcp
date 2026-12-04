@@ -1,6 +1,9 @@
 """Bounded historical app-map routing, never a click authority."""
 import heapq,math,re
 REPLAY={"customize and control google chrome","new tab","open the home page","back","close","menu","more options","alarm","timer","stopwatch","world clock","calculator","converter","finance","navigation menu","open navigation drawer","close navigation drawer"}
+def valid_package_id(p):
+    return isinstance(p,str) and len(p)<=255 and bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+",p))
+
 def valid_id(s):return isinstance(s,str) and bool(re.fullmatch(r"[a-f0-9]{32}",s))
 def plan(data,start,goal,execution_only=False):
     states={s["id"]:s for s in data.get("states",[]) if isinstance(s,dict) and valid_id(s.get("id"))}
