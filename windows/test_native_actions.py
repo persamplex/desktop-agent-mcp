@@ -26,6 +26,18 @@ class FocusTests(unittest.TestCase):
         ref=self.observe(); r=self.type(ref); self.assertTrue(r['ok'],r)
         self.assertEqual(self.e.value,'test'); self.assertEqual([x[0] for x in self.e.sent].count('desktop_type'),1)
         self.assertTrue(r['inspection']['ok']); self.assertNotIn(ref,self.e.refs)
+    def test_multiline_unicode(self):
+        ref=self.observe()
+        value='model:\n  provider: custom\n  name: فارسی\n\t'+('x'*600)
+        result=self.e.execute('native_type',{'window_id':'w-1','ref_id':ref,'text':value},self.deadline,self.permitted)
+        self.assertTrue(result['ok'],result)
+        self.assertEqual(self.e.value,value)
+    def test_invalid_control_and_size(self):
+        for value in ('bad\x00text','bad\x1btext','x'*16001):
+            ref=self.observe()
+            result=self.e.execute('native_type',{'window_id':'w-1','ref_id':ref,'text':value},self.deadline,self.permitted)
+            self.assertFalse(result['ok'])
+        self.assertNotIn('desktop_type',[x[0] for x in self.e.sent])
     def test_wrong_tab(self):
         ref=self.observe(); self.e.tab='Different file'; r=self.type(ref)
         self.assertFalse(r['ok']); self.assertNotIn('desktop_type',[x[0] for x in self.e.sent])
