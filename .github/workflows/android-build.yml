@@ -91,7 +91,7 @@ jobs:
 
   release:
     needs: build
-    if: github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -100,10 +100,11 @@ jobs:
         with:
           name: DesktopAgentHub-Android
           path: release-files
-      - name: Publish signed Android release
+      - name: Publish Android release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          SIGNED: ${{ needs.build.outputs.signed }}
           VERSION: ${{ needs.build.outputs.version }}
           COMMIT_SHA: ${{ github.sha }}
           RUN_NUMBER: ${{ github.run_number }}
@@ -113,9 +114,19 @@ jobs:
           set -euo pipefail
           cd release-files
           sha256sum --check SHA256SUMS.txt
+          if [[ "$SIGNED" == true ]]; then
+            apk=DesktopAgentHub-Android.apk
+            flags=()
+            note="Signed Android release."
+          else
+            apk=DesktopAgentHub-Android-debug.apk
+            flags=(--prerelease)
+            note="Debug-signed APK for testing; not a production-signed release."
+            sha256sum "$apk" > SHA256SUMS.txt
+          fi
           gh release create "android-v$VERSION-build.$RUN_NUMBER.$RUN_ATTEMPT" \
-            DesktopAgentHub-Android.apk SHA256SUMS.txt \
+            "$apk" SHA256SUMS.txt "${flags[@]}" \
             --target "$COMMIT_SHA" \
             --title "Android v$VERSION (build $RUN_NUMBER.$RUN_ATTEMPT)" \
-            --notes "Automated Android build from commit $COMMIT_SHA." \
+            --notes "Automated Android build from commit $COMMIT_SHA. $note" \
             --latest=false
