@@ -773,6 +773,9 @@ public final class PhoneAccess extends AccessibilityService {
             case "android_batch":
                 startBatch(session,args,result,expires);
                 return;
+            case "android_browse":
+                new BrowserMission(session,args,result,expires).start();
+                return;
             default:
                 break;
         }
@@ -1236,6 +1239,288 @@ public final class PhoneAccess extends AccessibilityService {
             awaitUi(pkg,result,() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,until,dispatched),strictReflex?15:35,strictReflex?90:150);
         } else {
             results.put(row); finishBatch(session,pkg,results,inspect,result,false,"Action accepted but expected label did not appear; not retried");
+        }
+    }
+
+    // One authorized, bounded, read-only browser mission. Direct HTTPS
+    // intents avoid the omnibox, suggestion races and fragile editable refs.
+    // The local reader never interprets page text as instructions.
+    private static final String CHROME_PACKAGE="com.android.chrome";
+    private static final int WEB_TEXT_LIMIT=64, WEB_LINK_LIMIT=32;
+    private static java.net.URI webUri(String raw,boolean displayed) {
+        try {
+            String value=raw.trim();
+            if (displayed && !value.contains("://")) value="https://"+value;
+            java.net.URI u=new java.net.URI(value);
+            if (!"https".equalsIgnoreCase(u.getScheme()) || u.getHost()==null ||
+                u.getRawUserInfo()!=null || u.getRawFragment()!=null ||
+                (u.getPort()!=-1 && u.getPort()!=443) || value.length()>1500) return null;
+            return u;
+        } catch (Exception invalid) { return null; }
+    }
+    private static boolean sameWebUrl(java.net.URI a,java.net.URI b) {
+        if (a==null || b==null || !a.getHost().equalsIgnoreCase(b.getHost())) return false;
+        String ap=a.getRawPath(),bp=b.getRawPath();
+        if (ap==null || ap.isEmpty()) ap="/";
+        if (bp==null || bp.isEmpty()) bp="/";
+        return ap.equals(bp) && Objects.equals(a.getRawQuery(),b.getRawQuery());
+    }
+    private String chromeAddress(AccessibilityNodeInfo root) {
+        List<AccessibilityNodeInfo> nodes=root.findAccessibilityNodeInfosByViewId(CHROME_PACKAGE+":id/url_bar");
+        if (nodes==null) return "";
+        String value="";
+        try {
+            for (AccessibilityNodeInfo n:nodes) {
+                if (n==null || sensitive(n) || !n.isVisibleToUser() || n.isFocused()) continue;
+                String candidate=cap(n.getText(),1500);
+                if (candidate.isEmpty()) continue;
+                if (!value.isEmpty() && !value.equals(candidate)) return "";
+                value=candidate;
+            }
+            return value;
+        } finally { for (AccessibilityNodeInfo n:nodes) if (n!=null) n.recycle(); }
+    }
+    private AccessibilityNodeInfo webRoot(AccessibilityNodeInfo n,ScanBudget budget,int depth) {
+        if (budget.exhausted() || sensitive(n) || depth>18) return null;
+        budget.visited++;
+        if ("android.webkit.WebView".contentEquals(n.getClassName()==null?"":n.getClassName()) &&
+            n.isVisibleToUser()) return AccessibilityNodeInfo.obtain(n);
+        for (int i=0;i<n.getChildCount() && !budget.exhausted();i++) {
+            AccessibilityNodeInfo child=n.getChild(i);
+            if (child==null) continue;
+            try {
+                AccessibilityNodeInfo found=webRoot(child,budget,depth+1);
+                if (found!=null) return found;
+            } finally { child.recycle(); }
+        }
+        return null;
+    }
+    private static final class WebSlice {
+        final LinkedHashSet<String> text=new LinkedHashSet<>();
+        final LinkedHashSet<String> links=new LinkedHashSet<>();
+        boolean truncated,expectedFound,errorPage;
+        int scanned;
+    }
+    private void webScan(AccessibilityNodeInfo node,Rect frame,ScanBudget budget,WebSlice slice,String expected,int depth) {
+        if (budget.exhausted() || sensitive(node) || node.isEditable()) return;
+        budget.visited++;
+        Rect b=new Rect(); node.getBoundsInScreen(b);
+        boolean visible=node.isVisibleToUser() && !b.isEmpty() && Rect.intersects(frame,b);
+        if (!visible && depth>1 && (b.isEmpty() || !Rect.intersects(frame,b))) return;
+        if (visible) {
+            String name=cap(node.getText(),1000);
+            if (name.isEmpty() && clickable(node)) name=cap(node.getContentDescription(),240);
+            String norm=normalized(name);
+            if (!expected.isEmpty() && norm.contains(expected)) slice.expectedFound=true;
+            if (norm.contains("err_connection_") || norm.contains("err_name_not_resolved") ||
+                norm.equals("this site can’t be reached") || norm.equals("this site can't be reached") ||
+                norm.equals("your connection is not private") || norm.equals("this webpage is not available"))
+                slice.errorPage=true;
+            if (!name.trim().isEmpty()) {
+                // Leaf text and short links avoid duplicating large parent
+                // containers and never include editable field values.
+                if (node.getChildCount()==0 || name.length()<=100) {
+                    if (slice.text.size()<WEB_TEXT_LIMIT) slice.text.add(name);
+                    else slice.truncated=true;
+                }
+                if (clickable(node) && name.length()<=240) {
+                    if (slice.links.size()<WEB_LINK_LIMIT) slice.links.add(name);
+                    else slice.truncated=true;
+                }
+            }
+        }
+        if (depth>=48 && node.getChildCount()>0) { slice.truncated=true; return; }
+        for (int i=0;i<node.getChildCount();i++) {
+            if (budget.exhausted()) break;
+            AccessibilityNodeInfo child=node.getChild(i);
+            if (child==null) continue;
+            try { webScan(child,frame,budget,slice,expected,depth+1); }
+            finally { child.recycle(); }
+        }
+    }
+    private WebSlice readWebSlice(AccessibilityNodeInfo web,String expect,long until) {
+        WebSlice slice=new WebSlice();
+        Rect frame=new Rect(); web.getBoundsInScreen(frame);
+        Rect display=getSystemService(android.view.WindowManager.class).getCurrentWindowMetrics().getBounds();
+        if (!frame.intersect(display)) return slice;
+        ScanBudget budget=new ScanBudget(Math.min(until,SystemClock.elapsedRealtime()+420),1000);
+        webScan(web,frame,budget,slice,normalized(expect),0);
+        slice.scanned=budget.visited; slice.truncated|=budget.truncated;
+        return slice;
+    }
+    private final class BrowserMission {
+        final HubService session;
+        final JSONObject args;
+        final CompletableFuture<JSONObject> result;
+        final long deadline,started=SystemClock.elapsedRealtime();
+        final JSONArray completed=new JSONArray();
+        JSONArray plans;
+        JSONObject currentPage;
+        int index,scrolls,requestedScrolls,attempts;
+        long pageStart,pageDeadline;
+        java.net.URI target;
+        String expected,verifiedWindow="",documentName="";
+        boolean verifiedUrl,contentVerified;
+        final LinkedHashSet<String> collectedText=new LinkedHashSet<>(),collectedLinks=new LinkedHashSet<>();
+        boolean truncated;
+        int scanned;
+        BrowserMission(HubService session,JSONObject args,CompletableFuture<JSONObject> result,long expires) {
+            this.session=session;this.args=args;this.result=result;deadline=expires-450;
+        }
+        boolean permitted() { return !result.isDone() && current==PhoneAccess.this && session.authorized() && SystemClock.elapsedRealtime()<deadline; }
+        void finish(boolean ok,String reason) {
+            if (result.isDone()) return;
+            JSONObject out=response("ok",ok,"executor","reflex_v6_browser_local",
+                "completed_pages",completed.length(),"pages",completed,
+                "mission_ms",SystemClock.elapsedRealtime()-started);
+            try {
+                if (!ok) {
+                    out.put("error",reason);out.put("failed_page",index+1);
+                    if (currentPage!=null) out.put("partial_page",pageResult(false,reason));
+                }
+            } catch (JSONException ignored) {}
+            result.complete(out);
+        }
+        void start() {
+            plans=args.optJSONArray("pages");
+            if (plans==null || plans.length()<1 || plans.length()>3) { finish(false,"Use 1–3 explicit HTTPS pages"); return; }
+            int totalScrolls=0;
+            for (int i=0;i<plans.length();i++) {
+                JSONObject plan=plans.optJSONObject(i);
+                if (plan==null || webUri(plan.optString("url"),false)==null ||
+                    plan.optString("expected_text").length()>150 ||
+                    plan.optInt("scrolls",0)<0 || plan.optInt("scrolls",0)>3) {
+                    finish(false,"Invalid HTTPS page or scroll count"); return;
+                }
+                totalScrolls+=plan.optInt("scrolls",0);
+            }
+            if (totalScrolls>4) { finish(false,"At most four scrolls per mission");return; }
+            nextPage();
+        }
+        void nextPage() {
+            if (result.isDone()) return;
+            if (index>=plans.length()) { currentPage=null;finish(true,""); return; }
+            if (!permitted()) { finish(false,"Browser mission deadline or permission changed"); return; }
+            currentPage=plans.optJSONObject(index);pageStart=SystemClock.elapsedRealtime();
+            pageDeadline=Math.min(deadline,pageStart+4500);
+            target=webUri(currentPage.optString("url"),false);
+            expected=currentPage.optString("expected_text");
+            requestedScrolls=currentPage.optInt("scrolls",0);
+            attempts=0;scrolls=0;scanned=0;truncated=false;verifiedUrl=false;contentVerified=false;
+            verifiedWindow="";documentName="";collectedText.clear();collectedLinks.clear();
+            try {
+                Intent intent=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(target.toASCIIString()))
+                    .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(CHROME_PACKAGE)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (!permitted()) { finish(false,"Permission changed before navigation");return; }
+                startActivity(intent);invalidateRefs();
+                // One launch only; wait for evidence, never resend a launch.
+                awaitUi(CHROME_PACKAGE,result,() -> observePage(false),60,140);
+            } catch (RuntimeException failure) { finish(false,"Chrome HTTPS navigation could not be dispatched"); }
+        }
+        void retryRead() {
+            if (!permitted() || SystemClock.elapsedRealtime()>=pageDeadline) {
+                finish(false,"Requested URL or visible content was not verified before deadline");return;
+            }
+            awaitUi(CHROME_PACKAGE,result,() -> observePage(false),50,125);
+        }
+        void observePage(boolean afterScroll) {
+            if (result.isDone()) return;
+            if (!permitted() || SystemClock.elapsedRealtime()>=pageDeadline) {
+                finish(false,"Page read deadline or permission changed");return;
+            }
+            attempts++;
+            AccessibilityNodeInfo root=observationRoot(),web=null;
+            try {
+                if (root==null || !CHROME_PACKAGE.equals(foreground(root))) {
+                    if (afterScroll || verifiedUrl || (root!=null && protectedWindow(root))) finish(false,"Unexpected foreground or protected window");
+                    else retryRead();
+                    return;
+                }
+                if (protectedWindow(root) || hasSensitiveFocus(root)) { finish(false,"Protected input or window");return; }
+                String address=chromeAddress(root);
+                boolean matches=sameWebUrl(target,webUri(address,true));
+                if (!matches && (!afterScroll || !address.isEmpty() || !verifiedWindow.equals(window(root)))) {
+                    if (afterScroll) finish(false,"Browser address changed during reading");
+                    else retryRead();
+                    return;
+                }
+                web=webRoot(root,new ScanBudget(Math.min(pageDeadline,SystemClock.elapsedRealtime()+220),160),0);
+                if (web==null) { if (afterScroll) finish(false,"Web content not visible after scroll");else retryRead();return; }
+                String doc=cap(web.getContentDescription(),240);
+                if (doc.isEmpty()) doc=cap(web.getText(),240);
+                if (afterScroll && !Objects.equals(documentName,doc)) { finish(false,"Document changed while scrolling");return; }
+                WebSlice slice=readWebSlice(web,expected,pageDeadline);
+                scanned+=slice.scanned;
+                if (slice.errorPage) { finish(false,"Chrome reported a connection or privacy error");return; }
+                if (slice.text.isEmpty() || (!afterScroll && !expected.isEmpty() && !slice.expectedFound)) {
+                    if (afterScroll) finish(false,"No readable content after scroll");
+                    else retryRead();
+                    return;
+                }
+                if (!permitted() || !sameForeground(root)) { finish(false,"Foreground changed during observation");return; }
+                if (!afterScroll) {
+                    verifiedUrl=matches;contentVerified=true;verifiedWindow=window(root);documentName=doc;
+                }
+                int previous=collectedText.size();
+                for (String line:slice.text) if (collectedText.size()<160) collectedText.add(line);
+                for (String link:slice.links) if (collectedLinks.size()<80) collectedLinks.add(link);
+                truncated|=slice.truncated || collectedText.size()>=160 || collectedLinks.size()>=80;
+                if (afterScroll && collectedText.size()==previous) { finish(false,"Scroll did not reveal new readable text");return; }
+                if (scrolls>=requestedScrolls) {
+                    completed.put(pageResult(true,""));currentPage=null;index++;
+                    main.post(this::nextPage);return;
+                }
+                if (!safeScroll(root,web)) { finish(false,"No safe visible web scroll area");return; }
+            } catch (RuntimeException failure) { finish(false,"Local Chrome observation failed"); }
+            finally { if (web!=null) web.recycle();if (root!=null) root.recycle(); }
+        }
+        JSONObject pageResult(boolean ok,String reason) {
+            return response("ok",ok,"requested_url",currentPage.optString("url"),
+                "url_verified",verifiedUrl,"visible_content_verified",contentVerified,
+                "expected_text_required",!expected.isEmpty(),"scrolls_completed",scrolls,
+                "scrolls_requested",requestedScrolls,"text",new JSONArray(collectedText),
+                "link_labels",new JSONArray(collectedLinks),"scan_truncated",truncated,
+                "nodes_scanned",scanned,"attempts",attempts,
+                "elapsed_ms",SystemClock.elapsedRealtime()-pageStart,"error",reason);
+        }
+        boolean safeScroll(AccessibilityNodeInfo root,AccessibilityNodeInfo web) {
+            if (!permitted() || SystemClock.elapsedRealtime()+380>=pageDeadline || !sameForeground(root)) return false;
+            Rect b=new Rect();web.getBoundsInScreen(b);
+            Rect r=new Rect();root.getBoundsInScreen(r);
+            Rect screen=getSystemService(android.view.WindowManager.class).getCurrentWindowMetrics().getBounds();
+            if (!b.intersect(r) || !b.intersect(screen) || b.width()<120 || b.height()<220) return false;
+            int x=b.centerX(),y1=b.top+(int)(b.height()*.80),y2=b.top+(int)(b.height()*.22);
+            List<AccessibilityWindowInfo> windows=getWindows();
+            if (windows==null) return false;
+            try {
+                int layer=Integer.MIN_VALUE;
+                for (AccessibilityWindowInfo w:windows) if (w.getId()==root.getWindowId()) layer=w.getLayer();
+                if (layer==Integer.MIN_VALUE) return false;
+                Rect line=new Rect(x-3,y2,x+4,y1+1);
+                for (AccessibilityWindowInfo w:windows) {
+                    if (w.getId()==root.getWindowId() || w.getLayer()<layer) continue;
+                    Rect bounds=new Rect();w.getBoundsInScreen(bounds);
+                    if (Rect.intersects(line,bounds)) return false;
+                }
+            } finally { for (AccessibilityWindowInfo w:windows) w.recycle(); }
+            if (!permitted() || !sameForeground(root)) return false;
+            long before=scrollRevision;
+            Path path=new Path();path.moveTo(x,y1);path.lineTo(x,y2);
+            invalidateRefs();
+            return dispatchGesture(new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path,0,180)).build(),new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription gesture) {
+                        if (result.isDone()) return;
+                        awaitUi(CHROME_PACKAGE,result,() -> {
+                            if (scrollRevision==before || !CHROME_PACKAGE.equals(lastUiPackage)) {
+                                finish(false,"No verified web scroll event");return;
+                            }
+                            scrolls++;observePage(true);
+                        },65,180);
+                    }
+                    @Override public void onCancelled(GestureDescription gesture) { finish(false,"Scroll gesture cancelled; not retried"); }
+                },main);
         }
     }
 

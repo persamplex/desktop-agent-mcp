@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_page_report", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
+    "android_snapshot", "android_page_report", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
 )
 
 def annotate_device(device):
@@ -396,6 +396,8 @@ def android_status(agent:str)->dict:
             available.remove("android_reflex_chain")
         if not info.get("android_page_report"):
             available.remove("android_page_report")
+        if not info.get("android_browse_v6"):
+            available.remove("android_browse")
     return {"ok":True,"device":device["name"],"state":device["state"],"version":info.get("client_version"),
             "control_ready":device["control_ready"],"control_blocker":control_error(device),
             "accessibility_connected":info.get("native_supported") if available else None,
@@ -469,6 +471,47 @@ def compact_android_report(result):
 async def android_page_report(agent:str,window_id:str="")->dict:
     """Preferred observation on Android 0.9: one compact page report with actionable refs, visible text, focus, scrollability, truncation and same-window changes. Use this to plan multiple local Reflex steps at once. For full hierarchy use android_snapshot. Older clients return the original tree."""
     return await android_snapshot(agent,window_id,compact=True)
+
+class AndroidBrowsePage(BaseModel):
+    url: str
+    expected_text: str=""
+    scrolls: int=0
+
+def valid_browser_page(page):
+    from urllib.parse import urlsplit
+    try:
+        p=urlsplit(page.url)
+        return (len(page.url)<=1500 and p.scheme=="https" and bool(p.hostname)
+            and not p.username and not p.password and not p.fragment
+            and p.port in (None,443) and not any(ord(c)<=32 for c in page.url)
+            and 0<=page.scrolls<=3 and len(page.expected_text)<=150)
+    except ValueError:
+        return False
+
+@mcp.tool()
+async def android_browse(agent:str,pages:list[AndroidBrowsePage],auto_task:bool=True)->dict:
+    """Reflex V6 (Android 0.10). One on-device read-only mission for 1–3 explicitly authorized HTTPS URLs, with optional expected visible text and 0–3 scrolls per page (4 total). Direct Chrome intent bypasses omnibox. Verifies visible address, reads bounded visible web text and link labels, scrolls locally and returns one combined report with elapsed times and partial results. Never follows unrequested links or uses an auxiliary model/API. Exact URL verification may reject redirects; no full-page completeness claim. Ten-second server deadline. With auto_task=true, owns and closes a fresh task; false requires your existing task."""
+    if not 1<=len(pages)<=3 or any(not valid_browser_page(p) for p in pages) or sum(p.scrolls for p in pages)>4:
+        return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use 1–3 valid HTTPS URLs and at most four total scrolls"}
+    device,error=android_device(agent)
+    if error is not None: return error
+    if not device["info"].get("android_browse_v6"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.10 for local browser missions"}
+    tid=None
+    started=time.monotonic()
+    if auto_task:
+        opened=await agent_task_start(agent,"Reading web pages locally")
+        if not opened.get("ok"): return opened
+        tid=opened["task_id"]
+    result={"ok":False}
+    try:
+        result=await android_action(agent,"android_browse",{"pages":[p.model_dump() for p in pages],"label":"Reading web pages locally"})
+    finally:
+        if tid:
+            closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
+            result["task_closed"]=bool(closed.get("ok"))
+    result["mission_total_ms"]=round((time.monotonic()-started)*1000,1)
+    return result
 
 class AndroidBatchStep(BaseModel):
     op: Literal["click","type","wait","scroll","seek"]

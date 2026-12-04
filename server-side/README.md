@@ -81,3 +81,7 @@ The hub negotiates an event-driven pending WebSocket reply with Android 0.5. Enq
 ### Android 0.9 page reports
 
 Use `android_page_report` (or `android_snapshot(compact=true)`) for a bounded flat list of observed actionable refs and visible text. The ordinary snapshot retains the full tree by default. `android_click_element` and `android_reflex_chain` return compact inspections by default on 0.9; pass `compact=false` to retain the hierarchy. Reflex chains now request a final inspection by default, including failures when safe. Older clients return their original tree. Plan a bounded chain from the report; do not assume invisible or unscanned elements exist. No additional model or external API is required.
+
+### Reflex V6 browser missions (Android 0.10)
+
+`android_browse(agent,pages,auto_task=true)` runs up to three explicit HTTPS page reads on the Android client in one command. Each page contains `url`, optional `expected_text`, and `scrolls` (0–3, max four across mission). Returns local visible-text samples and observed link labels, address verification, page timings, partial results and mission wall time. No external model or browser API, no arbitrary auto-clicks. Exact visible address required; redirects/hidden toolbar may block verification. Existing time limits apply, and a partial read is not proof of the entire article.
