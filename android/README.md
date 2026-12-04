@@ -76,3 +76,6 @@ Fast WebView reads automatically escalate to bounded deeper observation when nec
 
 ### 0.16.0 — Learning Lab
 Local aggregate adaptive resolver policy by app and operation. Native text search and semantic accessibility tree are ranked by smoothed useful yield, measured latency and verified outcomes; bounded alternative read probes collect evidence. Focused-editor resolution is separately measured. Learning Lab is available from the home screen and displays real mission trends, source counts, ambiguity and uncertainty, with explicit enable and clear controls. No model/API, OCR, screen-text history, screenshots, typed values or URLs are stored by the metrics module. 24 apps, 40 recent successful samples per metric; samples are normalized by completed step/page and are not a controlled benchmark. Original guard and action authorization requirements remain unchanged.
+
+### 0.16.1 — navigation polish
+Home and Learning Lab are now two fixed bottom navigation tabs with vector-drawn icons and selected-state styling. Removed the large dashboard button and redundant Back button. The dashboard remains private and existing metrics/learning settings are unchanged. No server update is required.

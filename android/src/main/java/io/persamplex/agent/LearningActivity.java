@@ -30,10 +30,14 @@ public final class LearningActivity extends Activity {
         super.onCreate(state);store=AdaptiveStats.get(this);
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
-        root=column();root.setPadding(dp(18),dp(18),dp(18),dp(24));scroll.addView(root);setContentView(scroll);
+        root=column();root.setPadding(dp(18),dp(18),dp(18),dp(24));scroll.addView(root);
+        LinearLayout shell=column();shell.setBackgroundColor(BG);
+        shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        shell.addView(new BottomNavigation(this,true,()->finish(),()->{}),new LinearLayout.LayoutParams(-1,-2));
+        setContentView(shell);
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
         TextView title=text("Learning lab",28,TEXT);title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);top.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        Button back=button("Back");back.setOnClickListener(v->finish());top.addView(back,new LinearLayout.LayoutParams(dp(82),dp(42)));add(root,top,9);
+        add(root,top,9);
         add(root,text("REFLEX  ·  ADAPTIVE ENGINE",12,TEAL),6);
         add(root,text("On-device observations. No AI model or cloud analytics.",13,MUTED),16);
         Switch learning=new Switch(this);learning.setText("Adaptive learning");learning.setTextColor(TEXT);learning.setChecked(store.enabled());

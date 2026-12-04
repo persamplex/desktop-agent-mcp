@@ -49,7 +49,12 @@ public final class MainActivity extends Activity {
         content.setPadding(dp(18),dp(16),dp(18),dp(22));
         content.setFocusableInTouchMode(true);
         scroll.addView(content);
-        setContentView(scroll);
+        LinearLayout shell=new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(PAGE);
+        shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        shell.addView(new BottomNavigation(this,false,()->{},()->startActivity(new Intent(this,LearningActivity.class))),new LinearLayout.LayoutParams(-1,-2));
+        setContentView(shell);
 
         LinearLayout header=new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -64,9 +69,6 @@ public final class MainActivity extends Activity {
         status.setPadding(dp(12),dp(11),dp(12),dp(11));
         status.setBackground(shape(CARD,9,true));
         add(content,status,13);
-        Button learningLab=button("Learning lab · Performance & indexers",true);
-        learningLab.setOnClickListener(v -> startActivity(new Intent(this,LearningActivity.class)));
-        add(content,learningLab,13);
 
         LinearLayout connection=card();
         add(connection,label("Server URL",13,TEXT),6);
