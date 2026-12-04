@@ -116,3 +116,13 @@ Generic fixed-vocabulary content descriptions, native leaf controls and recogniz
 
 ## 0.18.3 — submenu and parent/child learning
 Native clickable rows may expose a single fixed navigation label on a bounded descendant. The scanner rejects editable, sensitive, web and content branches, nested interactive controls, ambiguous labels and unknown labels. A compact group of distinct fixed labels can form a synthetic menu/tab parent with child IDs independent of coordinates. Small native ScrollViews may yield a menu only with multiple distinct strong menu labels and a sufficient known-row ratio; RecyclerView/ListView/chat feeds are still excluded. Unknown rows are discarded, never stored. Inferred nodes are advisory only, cannot authorize replay or be used as automatic click sources, and the server planner also excludes them from executable routes. A known native opener can still have an observed transition to the inferred menu state. Learning Lab renders the stored parent/child tree with inferred labels marked. Fresh observations renew transient click attribution without artificially incrementing visit counts. The rules are conservative: unfamiliar or ambiguous menus can still be skipped. Live validation is required to establish actual Telegram menu coverage.
+
+## Adaptive task preflight (server prototype)
+
+Start a user-authorized Android task using `android_task_prepare(agent, package_id)`. It opens one task lease and retrieves a bounded structural map from the phone only if local learning and sharing allow it. The response is historical, not a live snapshot, and contains a strategy hint and controls/transitions. Optionally supply observed start/goal state IDs to compare routes. The agent must choose; preflight dispatches no input.
+
+- `guarded_map_candidate`: supported benign app and candidate route; confirm actual current state and invoke `android_app_map_run(..., auto_task=false)` only when authorized.
+- `inspect_then_reflex`: use fresh exact UI observations, construct a bounded guarded `android_reflex_chain(..., auto_task=false)`, and verify every mutation. Social app maps remain advisory. Never persist search values, contacts or message content as reusable skills.
+- `manual_observe`: no usable memory; inspect and proceed manually if authorized. After failed/uncertain execution, inspect current state before continuing; never blindly repeat a dispatched step.
+
+Always call `agent_task_end` with the returned task ID. This prototype does not automatically upgrade external MCP connector tool catalogs, implement full social-app skill replay, or change Android permissions.
