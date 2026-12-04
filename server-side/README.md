@@ -73,3 +73,7 @@ The hub negotiates an event-driven pending WebSocket reply with Android 0.5. Enq
 ### Android 0.7 local executor
 
 `android_scroll` scrolls once; `android_batch` and `android_execute_goal` support `scroll` and bounded `seek`. The executor uses explicit structured plans, not a local LLM, and needs no external API. A seek scans after each gesture and returns only after finding the label or hitting the limit; it does not click. `android_execute_goal` accepts either explicit steps or a user-authorized saved recipe. Opt-in `remember_as` stores verified recipes in the hub SQLite database, never typed text. `android_workflows` lists recipe names. No autonomous or background actions; task lease, foreground and control guards still apply.
+
+### Reflex V4 (Android 0.8)
+
+`android_reflex_chain` runs one explicitly authorized structured chain (1–8 steps, ten-second command deadline) with a single MCP call, optionally owning and closing its task lease. `expect` is required for strict click/type; `require_visible`, `skip_if_visible`, `abort_if_visible` are local guards. Uncertain screen state fails closed. Re-resolve a stale node before dispatch; never retry a dispatched input. A strict scroll must report movement. Results include step timings, conditional skips and a failed-step record with dispatch status. No external API or local LLM. No background actions.

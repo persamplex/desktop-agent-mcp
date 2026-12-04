@@ -42,3 +42,7 @@ Local workflows support up to eight known steps in the existing command deadline
 ## Android 0.7.0
 
 Local deterministic workflows add `scroll` (one bounded foreground swipe) and `seek` (scan, swipe, and rescan until an exact visible label is found, or a bounded limit/deadline is reached). Directions refer to page movement. No API key, external model, or screenshots. Gesture completion alone does not prove that content moved; results report whether a scroll event was observed. A subsequent click still requires a uniquely resolved live element. The existing per-task deadline and protected-window checks remain in force.
+
+## Reflex V4 / Android 0.8.0
+
+Strict chains run up to eight explicit steps on-device. Each click/type needs a post-action `expect` label; optional `require_visible`, `skip_if_visible` and `abort_if_visible` enforce local screen-state decisions. An unknown guard fails closed. Stale nodes can be resolved again before dispatch; dispatched input is never automatically repeated. Scroll requires observed movement in strict chains. Accessibility events trigger local checks, with a bounded fallback when events are absent. Step timing and failure metadata are returned; no model/API or background execution. An expected label proves presence, not causation or completion of external transactions.

@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows",
+    "android_snapshot", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
 )
 
 def annotate_device(device):
@@ -392,6 +392,8 @@ def android_status(agent:str)->dict:
             available.remove("android_observe")
         if not info.get("android_reflex_v3"):
             available=[tool for tool in available if tool not in ("android_scroll","android_execute_goal","android_workflows")]
+        if not info.get("android_reflex_v4"):
+            available.remove("android_reflex_chain")
     return {"ok":True,"device":device["name"],"state":device["state"],"version":info.get("client_version"),
             "control_ready":device["control_ready"],"control_blocker":control_error(device),
             "accessibility_connected":info.get("native_supported") if available else None,
@@ -455,6 +457,9 @@ class AndroidBatchStep(BaseModel):
     wait_ms: int=1800
     direction: Literal["down","up","left","right"]="down"
     max_scrolls: int=3
+    require_visible: str=""
+    skip_if_visible: str=""
+    abort_if_visible: str=""
 
 @mcp.tool()
 async def android_trace(agent:str,limit:int=60)->dict:
@@ -465,7 +470,7 @@ async def android_trace(agent:str,limit:int=60)->dict:
     return {"ok":True,"events":await asyncio.to_thread(trace_read,device["id"],limit)}
 
 @mcp.tool()
-async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=True)->dict:
+async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=True,strict_chain:bool=False)->dict:
     """Preferred Android 0.6 workflow: run up to eight exact-label steps locally (five on older clients) in the observed foreground app. Use known click/type/wait steps and expect labels instead of separate tool calls; wait_ms controls a bounded local wait. On Android 0.7, scroll swipes once and seek locally scrolls until an exact label is visible; use wait_ms=4000 for seek, max_scrolls=1–6. Do not query the same screen again after verified steps unless necessary. click/type require a unique actionable label; wait checks label presence. Optional expect verifies a post-action label before the next step. Stops on ambiguity, permission change, timeout or failed verification. No screenshot or blind coordinates; never retries dispatched inputs. Only use for explicitly authorized known sequences. Start a task first."""
     if not 1<=len(steps)<=8 or len(package_id)>255 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+",package_id):
         return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use an observed package ID and 1–8 steps"}
@@ -473,16 +478,47 @@ async def android_batch(agent:str,package_id:str,steps:list[AndroidBatchStep],in
     for step in steps:
         if (step.op!="scroll" and not 1<=len(step.label.strip())<=150) or len(step.label)>150 or len(step.expect)>150 or not 100<=step.wait_ms<=4000 or not 1<=step.max_scrolls<=6 or (step.op in ("scroll","seek") and step.expect) or (step.op=="type" and (not 1<=len(step.text)<=500 or any(ord(c)<32 and c not in '\n\t' for c in step.text))):
             return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Invalid step label, text or expected label"}
+        guards=(step.require_visible,step.skip_if_visible,step.abort_if_visible)
+        if any(len(g)>150 for g in guards) or (any(guards) and not strict_chain):
+            return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Screen-state guards require strict_chain or android_reflex_chain; max 150 characters"}
+        if strict_chain and step.op in ("click","type") and not step.expect.strip():
+            return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Strict click/type requires an expected visible label"}
         normalized.append(step.model_dump())
     device,error=android_device(agent)
     if error is not None: return error
+    if strict_chain and not device["info"].get("android_reflex_v4"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.8 for Reflex V4"}
     if not device["info"].get("android_batch"):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.5"}
     if any(s.op in ("scroll","seek") for s in steps) and not device["info"].get("android_reflex_v3"):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.7 for scrolling"}
     if not device["info"].get("android_workflow_v2") and (len(steps)>5 or any(s.wait_ms!=1800 for s in steps)):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.6 for extended workflows"}
-    return await android_action(agent,"android_batch",{"package_id":package_id,"steps":normalized,"inspect_after":inspect_after,"label":"Running Android steps"})
+    return await android_action(agent,"android_batch",{"package_id":package_id,"steps":normalized,"inspect_after":inspect_after,"strict_chain":strict_chain,"label":"Running Reflex V4" if strict_chain else "Running Android steps"})
+
+@mcp.tool()
+async def android_reflex_chain(agent:str,package_id:str,steps:list[AndroidBatchStep],inspect_after:bool=False,auto_task:bool=True)->dict:
+    """Preferred Android 0.8 Reflex V4: one call for a bounded 1–8-step explicitly authorized local plan. Supports click/type/wait/scroll/seek. click/type require expect (visible postcondition, not proof of external transaction); optional require_visible stops if prerequisite isn't verified, skip_if_visible skips an already satisfied step, abort_if_visible stops on unexpected state. Unknown conditions stop safely. Re-resolve stale nodes before dispatch, never repeat dispatched input. A scroll must report movement. Returns per-step and failed-step timing. No API/model, no screenshot, no background execution. With auto_task=true, owns a new task and closes it; refuses to take over an active task. Set auto_task=false only inside your own already active task. Existing ten-second command deadline applies."""
+    device,error=android_device(agent)
+    if error is not None: return error
+    if not device["info"].get("android_reflex_v4"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.8"}
+    tid=None
+    started=time.monotonic()
+    if auto_task:
+        opened=await agent_task_start(agent,"Running Reflex V4")
+        if not opened.get("ok"): return opened
+        tid=opened["task_id"]
+    result={"ok":False}
+    try:
+        result=await android_batch(agent,package_id,steps,inspect_after,strict_chain=True)
+    finally:
+        if tid:
+            closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
+            result["task_closed"]=bool(closed.get("ok"))
+    result["executor"]="reflex_v4_local"
+    result["chain_total_ms"]=round((time.monotonic()-started)*1000,1)
+    return result
 
 def workflow_table(db):
     db.execute("CREATE TABLE IF NOT EXISTS android_workflows (agent TEXT NOT NULL, name TEXT NOT NULL, package_id TEXT NOT NULL, steps TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(agent,name))")

@@ -27,6 +27,19 @@ public final class PhoneAccess extends AccessibilityService {
     }
     @Override protected void onServiceConnected() { current=this; }
     private long lastUiChange;
+    private boolean strictReflex;
+    private int activeReflexStep, activeReflexAttempts, activeReflexRecoveries;
+    private long activeReflexStart;
+    private boolean activeReflexDispatched;
+    private String activeReflexOp="";
+    private void beginReflexStep(int index,String op,long started) {
+        activeReflexStep=index; activeReflexOp=op; activeReflexStart=started;
+        activeReflexAttempts=0; activeReflexRecoveries=0; activeReflexDispatched=false;
+    }
+    private JSONObject reflexTiming(long search,long attempts,long verify) {
+        return response("search_and_action_ms",search,"attempts",attempts,
+            "verify_ms",verify,"ref_resolutions",activeReflexRecoveries);
+    }
     private Runnable pendingUiCheck;
     private CompletableFuture<JSONObject> pendingUiResult;
     private String pendingUiPackage="";
@@ -102,6 +115,8 @@ public final class PhoneAccess extends AccessibilityService {
         final int[] wakes={0};
         main.post(() -> {
             clearUiCheck();
+            strictReflex=false;
+            activeReflexStep=0;
             uiStarted[0]=SystemClock.elapsedRealtime();
             wakes[0]=uiWakeCount;
             if (current!=this || !session.authorized() || SystemClock.elapsedRealtime()>=expires || result.isDone()) {
@@ -665,6 +680,7 @@ public final class PhoneAccess extends AccessibilityService {
     private void startBatch(HubService session,JSONObject args,CompletableFuture<JSONObject> result,long expires) {
         JSONArray steps=args.optJSONArray("steps");
         String pkg=args.optString("package_id");
+        strictReflex=args.optBoolean("strict_chain",false);
         if (steps==null || steps.length()<1 || steps.length()>8 || !validPackage(pkg) || protectedPackage(pkg)) {
             result.complete(failure("INVALID_ARGUMENT","Use 1–8 steps and an observed, non-protected package."));
             return;
@@ -680,6 +696,10 @@ public final class PhoneAccess extends AccessibilityService {
                 (scrolling && (!(direction.equals("down") || direction.equals("up") || direction.equals("left") || direction.equals("right")) ||
                     step.optInt("max_scrolls",3)<1 || step.optInt("max_scrolls",3)>6)) ||
                 (scrolling && !expect.isEmpty()) ||
+                step.optString("require_visible").length()>150 || step.optString("skip_if_visible").length()>150 ||
+                step.optString("abort_if_visible").length()>150 ||
+                (strictReflex && (op.equals("click") || op.equals("type")) && expect.trim().isEmpty()) ||
+                (!strictReflex && (!step.optString("require_visible").isEmpty() || !step.optString("skip_if_visible").isEmpty() || !step.optString("abort_if_visible").isEmpty())) ||
                 step.optInt("wait_ms",1800)<100 || step.optInt("wait_ms",1800)>4000 ||
                 (op.equals("type") && (value.isEmpty() || value.length()>500))) {
                 result.complete(failure("INVALID_ARGUMENT","Invalid batch step "+(i+1))); return;
@@ -784,9 +804,18 @@ public final class PhoneAccess extends AccessibilityService {
     }
     private void finishBatch(HubService session,String pkg,JSONArray results,boolean inspect,
                              CompletableFuture<JSONObject> result,boolean ok,String reason) {
-        JSONObject out=response("ok",ok,"completed_steps",results.length(),"results",results);
+        int completed=results.length();
+        if (strictReflex && !ok && activeReflexStep>0) completed=Math.min(completed,activeReflexStep-1);
+        JSONObject out=response("ok",ok,"completed_steps",completed,"results",results);
         try {
-            if (!ok) out.put("error",reason);
+            if (strictReflex) out.put("reflex_version",4);
+            if (!ok) {
+                out.put("error",reason);
+                if (strictReflex && activeReflexStep>0) out.put("failed_step",response(
+                    "step",activeReflexStep,"op",activeReflexOp,"action_dispatched",activeReflexDispatched,
+                    "timing",response("elapsed_ms",Math.max(0,SystemClock.elapsedRealtime()-activeReflexStart),
+                        "attempts",activeReflexAttempts,"ref_resolutions",activeReflexRecoveries)));
+            }
             if (inspect && session.authorized() && current==this) {
                 AccessibilityNodeInfo root=observationRoot();
                 try {
@@ -806,12 +835,46 @@ public final class PhoneAccess extends AccessibilityService {
         if (i>=steps.length()) { finishBatch(session,pkg,results,inspect,result,true,""); return; }
         long stepStarted=SystemClock.elapsedRealtime();
         JSONObject step=steps.optJSONObject(i);
+        beginReflexStep(i+1,step.optString("op"),stepStarted);
         long until=Math.min(expires-1200,stepStarted+step.optInt("wait_ms",1800));
         if (step.optString("op").equals("scroll") || step.optString("op").equals("seek")) {
             runScrollStep(session,pkg,steps,i,results,inspect,result,expires,until,stepStarted,0,false);
             return;
         }
         attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until,stepStarted,0);
+    }
+    // Three-valued read: 1 = visible, 0 = complete scan without match,
+    // -1 = unknown. A truncated read never authorizes a conditional mutation.
+    private int reflexVisible(AccessibilityNodeInfo root,String label,long deadline) {
+        if (SystemClock.elapsedRealtime()>=deadline) return -1;
+        ExactSearch probe=exactNodes(root,label,"wait",deadline);
+        try { return !probe.nodes.isEmpty()?1:probe.incomplete?-1:0; }
+        finally { recycleNodes(probe.nodes); }
+    }
+    private String reflexGuards(AccessibilityNodeInfo root,JSONObject step,long until,boolean verifying) {
+        if (!strictReflex) return "ok";
+        String abort=step.optString("abort_if_visible");
+        if (!abort.isEmpty()) {
+            int state=reflexVisible(root,abort,until);
+            if (state!=0) return state==1?"Unexpected visible state":"Unexpected-state guard could not be verified";
+        }
+        if (verifying) return "ok";
+        String skip=step.optString("skip_if_visible");
+        if (!skip.isEmpty()) {
+            int state=reflexVisible(root,skip,until);
+            if (state==1) return "skip";
+            if (state<0) return "Skip condition could not be verified";
+        }
+        String require=step.optString("require_visible");
+        if (!require.isEmpty() && reflexVisible(root,require,until)!=1) return "Required screen state not verified";
+        return "ok";
+    }
+    private void skipReflexStep(HubService session,String pkg,JSONArray steps,int i,JSONArray results,
+                                boolean inspect,CompletableFuture<JSONObject> result,long expires,long started) {
+        results.put(response("step",i+1,"op",steps.optJSONObject(i).optString("op"),
+            "action_accepted",false,"verified",true,"skipped",true,"decision","already_satisfied",
+            "timing",reflexTiming(SystemClock.elapsedRealtime()-started,activeReflexAttempts,0)));
+        main.post(() -> runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires));
     }
     // Local reflex: scan the foreground, scroll if the exact target is not
     // visible, and rescan after the accessibility event. No remote AI call.
@@ -826,12 +889,16 @@ public final class PhoneAccess extends AccessibilityService {
         boolean seek=step.optString("op").equals("seek");
         String direction=step.optString("direction","down"), wanted=step.optString("label");
         int max=seek?step.optInt("max_scrolls",3):1;
+        activeReflexAttempts=scrolled+1;
         AccessibilityNodeInfo root=observationRoot();
         if (root==null) { finishBatch(session,pkg,results,false,result,false,"No foreground window"); return; }
         try {
             if (protectedWindow(root) || hasSensitiveFocus(root) || !pkg.equals(foreground(root))) {
                 finishBatch(session,pkg,results,false,result,false,"Foreground changed or protected input is focused"); return;
             }
+            String guard=reflexGuards(root,step,Math.min(until,expires-1200),scrolled>0);
+            if (guard.equals("skip")) { skipReflexStep(session,pkg,steps,i,results,inspect,result,expires,started); return; }
+            if (!guard.equals("ok")) { finishBatch(session,pkg,results,false,result,false,guard); return; }
             boolean found=false;
             if (seek) {
                 ExactSearch search=exactNodes(root,wanted,"wait",Math.min(until,SystemClock.elapsedRealtime()+650));
@@ -839,6 +906,9 @@ public final class PhoneAccess extends AccessibilityService {
                 finally { recycleNodes(search.nodes); }
             }
             if ((seek && found) || (!seek && scrolled>0)) {
+                if (strictReflex && !seek && !observedScroll) {
+                    finishBatch(session,pkg,results,inspect,result,false,"Scroll dispatched but movement not verified"); return;
+                }
                 results.put(response("step",i+1,"op",step.optString("op"),"label",wanted,
                     "action_accepted",true,"verified",seek || observedScroll,"scrolls",scrolled,
                     "scroll_event",observedScroll,"timing",response("search_and_action_ms",SystemClock.elapsedRealtime()-started,
@@ -879,6 +949,7 @@ public final class PhoneAccess extends AccessibilityService {
                         finishBatch(session,pkg,results,false,result,false,"Scroll gesture cancelled; not retried");
                     }
                 },main);
+            activeReflexDispatched=true;
             if (!accepted) finishBatch(session,pkg,results,false,result,false,"Android refused scroll; not retried");
         } catch (RuntimeException failure) {
             finishBatch(session,pkg,results,false,result,false,"Scroll inspection or gesture failed");
@@ -895,12 +966,16 @@ public final class PhoneAccess extends AccessibilityService {
         String op=step.optString("op"),wanted=step.optString("label"),expect=step.optString("expect");
         AccessibilityNodeInfo root=observationRoot();
         if (root==null) { finishBatch(session,pkg,results,false,result,false,"No foreground window"); return; }
-        boolean found=false,accepted=false,ambiguous=false,incomplete=false;
+        activeReflexAttempts=attempts+1;
+        boolean found=false,accepted=false,ambiguous=false,incomplete=false,recoverable=false,dispatchedInput=false;
         String resolver="native";
         try {
             if (protectedWindow(root) || !pkg.equals(foreground(root)) || hasSensitiveFocus(root)) {
                 finishBatch(session,pkg,results,false,result,false,"Foreground changed or protected input is focused"); return;
             }
+            String guard=reflexGuards(root,step,Math.min(until,expires-1200),false);
+            if (guard.equals("skip")) { skipReflexStep(session,pkg,steps,i,results,inspect,result,expires,stepStarted); return; }
+            if (!guard.equals("ok")) { finishBatch(session,pkg,results,false,result,false,guard); return; }
             ExactSearch search=exactNodes(root,wanted,op,Math.min(until,expires-1200));
             List<AccessibilityNodeInfo> nodes=search.nodes;
             resolver=search.source;
@@ -911,31 +986,37 @@ public final class PhoneAccess extends AccessibilityService {
                 if (op.equals("wait")) accepted=found;
                 else if (nodes.size()==1 && !incomplete) {
                     AccessibilityNodeInfo node=nodes.get(0);
-                    if (node.refresh() && eligibleExact(node,root.getWindowId(),normalized(wanted),op)
-                        && sameForeground(root) && session.authorized() && SystemClock.elapsedRealtime()<expires-1100) {
+                    boolean fresh=node.refresh() && eligibleExact(node,root.getWindowId(),normalized(wanted),op);
+                    if (!sameForeground(root) || !session.authorized()) {
+                        finishBatch(session,pkg,results,false,result,false,"Foreground or permission changed before dispatch"); return;
+                    }
+                    if (fresh && !result.isDone() && SystemClock.elapsedRealtime()<Math.min(until,expires-1100)) {
+                        dispatchedInput=true; activeReflexDispatched=true;
                         accepted=op.equals("click")?node.performAction(AccessibilityNodeInfo.ACTION_CLICK):setText(node,step.optString("text"));
                         invalidateRefs();
-                    }
+                    } else if (!fresh) { recoverable=true; }
                 }
             } finally { recycleNodes(nodes); }
         } catch (RuntimeException failure) {
             finishBatch(session,pkg,results,false,result,false,"Accessibility search or action failed"); return;
         } finally { root.recycle(); }
         if (ambiguous) { finishBatch(session,pkg,results,false,result,false,"Ambiguous exact label at step "+(i+1)); return; }
-        if (!found && SystemClock.elapsedRealtime()<until) {
-            awaitUi(pkg,result,() -> attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until,stepStarted,attempts+1),35,150); return;
+        if (!dispatchedInput && (!found || (strictReflex && (recoverable || incomplete))) && SystemClock.elapsedRealtime()<until) {
+            if (recoverable || incomplete) activeReflexRecoveries++;
+            awaitUi(pkg,result,() -> attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until,stepStarted,attempts+1),
+                strictReflex?15:35,strictReflex?90:150); return;
         }
         if (!accepted) {
             String reason=incomplete?"Exact-label scan incomplete; uniqueness not verified at step "+(i+1):
-                found?"Action rejected; not retried":"Exact label not found at step "+(i+1);
+                dispatchedInput?"Action dispatched but rejected; not retried":found?"Element changed or deadline expired before dispatch":"Exact label not found at step "+(i+1);
             finishBatch(session,pkg,results,inspect,result,false,reason); return;
         }
         long dispatched=SystemClock.elapsedRealtime();
         JSONObject row=response("step",i+1,"op",op,"label",wanted,"action_accepted",true,"verified",op.equals("wait"),"resolver",resolver,
-            "timing",response("search_and_action_ms",dispatched-stepStarted,"attempts",attempts+1,"verify_ms",0));
+            "timing",reflexTiming(dispatched-stepStarted,attempts+1,0));
         if (!expect.isEmpty()) {
             long verifyUntil=Math.min(expires-1200,dispatched+step.optInt("wait_ms",1800));
-            awaitUi(pkg,result,() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,verifyUntil,dispatched),35,120);
+            awaitUi(pkg,result,() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,verifyUntil,dispatched),strictReflex?15:35,strictReflex?90:120);
         } else {
             results.put(row);
             if (op.equals("wait")) main.post(() -> runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires));
@@ -954,6 +1035,10 @@ public final class PhoneAccess extends AccessibilityService {
             if (root==null || protectedWindow(root) || !pkg.equals(foreground(root)) || hasSensitiveFocus(root)) {
                 results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; foreground changed"); return;
             }
+            String guard=reflexGuards(root,steps.optJSONObject(i),Math.min(until,expires-1200),true);
+            if (!guard.equals("ok")) {
+                results.put(row); finishBatch(session,pkg,results,false,result,false,guard); return;
+            }
             ExactSearch search=exactNodes(root,expect,"wait",Math.min(until,expires-1200));
             try { verified=!search.nodes.isEmpty(); } finally { recycleNodes(search.nodes); }
         } catch (RuntimeException failure) {
@@ -965,7 +1050,7 @@ public final class PhoneAccess extends AccessibilityService {
             results.put(row);
             runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires);
         } else if (SystemClock.elapsedRealtime()<until) {
-            awaitUi(pkg,result,() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,until,dispatched),35,150);
+            awaitUi(pkg,result,() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,until,dispatched),strictReflex?15:35,strictReflex?90:150);
         } else {
             results.put(row); finishBatch(session,pkg,results,inspect,result,false,"Action accepted but expected label did not appear; not retried");
         }

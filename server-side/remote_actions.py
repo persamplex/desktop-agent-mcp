@@ -54,7 +54,12 @@ def trace_result(actual):
     out.update(numeric_metrics(actual.get('device_timing'),('total_ms','ui_queue_ms','event_wakes')))
     out.update(numeric_metrics(actual.get('link_timing'),('estimated_rtt_ms',)))
     if isinstance(actual.get('results'),list):
-        out['steps']=[numeric_metrics(r.get('timing'),('search_and_action_ms','attempts','verify_ms')) for r in actual['results'][:8] if isinstance(r,dict)]
+        out['steps']=[numeric_metrics(r.get('timing'),('search_and_action_ms','attempts','verify_ms','ref_resolutions')) for r in actual['results'][:8] if isinstance(r,dict)]
+    if isinstance(actual.get('failed_step'),dict):
+        failed=actual['failed_step']
+        out['failed_step']={**numeric_metrics(failed,('step',)),
+            'action_dispatched':bool(failed.get('action_dispatched')),
+            **numeric_metrics(failed.get('timing'),('elapsed_ms','attempts','ref_resolutions'))}
     return out
 def notice(c,agent,label):
     c.execute('INSERT OR REPLACE INTO notices VALUES(?,?,?)',(agent,time.time(),label))
