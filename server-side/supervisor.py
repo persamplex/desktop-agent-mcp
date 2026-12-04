@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_skill_list", "android_skill_plan", "android_skill_run", "android_demo_import", "android_task_prepare", "android_adaptive_run", "android_app_map_list", "android_app_map_read", "android_app_map_current", "android_app_map_plan", "android_app_map_run", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
+    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_skill_list", "android_skill_plan", "android_skill_run", "android_demo_import", "android_task_prepare", "android_adaptive_run", "android_execution_feedback", "android_app_map_list", "android_app_map_read", "android_app_map_current", "android_app_map_plan", "android_app_map_run", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
 )
 
 def annotate_device(device):
@@ -101,6 +101,7 @@ import ui_skills
 import app_map_planner
 import task_preflight
 import adaptive_goal
+import adaptive_feedback
 import base64
 
 ANDROID_BLOCKERS = {
@@ -600,6 +601,27 @@ def valid_browser_page(page):
     except ValueError:
         return False
 
+def _feedback_history(device_id,package,kind):
+    with _remote.db() as c:return adaptive_feedback.history(c,device_id,package,kind)
+
+def _feedback_result(device_id,package,kind,strategy,result,started,consented=False):
+    # Evidence is separate from task success and must never block cleanup.
+    result["adaptive_feedback"]=adaptive_feedback.annotate(result)
+    if consented:
+        try:
+            with _remote.db() as c:
+                result["adaptive_feedback"]["recorded"]=adaptive_feedback.record(c,device_id,package,kind,strategy,result,(time.monotonic()-started)*1000,True)
+        except Exception:
+            result["adaptive_feedback"]["recorded"]=False
+    else:result["adaptive_feedback"]["recorded"]=False
+
+async def _feedback_consent(agent,package,device):
+    if not device.get("info",{}).get("android_appmap_v15"):return False
+    try:
+        memory=await android_app_map_read(agent,package,False)
+        return bool(memory.get("ok"))
+    except Exception:return False
+
 @mcp.tool()
 async def android_browse(agent:str,pages:list[AndroidBrowsePage],auto_task:bool=True)->dict:
     """Reflex V11 (Android 0.15): one on-device read-only mission for 1–3 explicitly authorized HTTPS URLs, optional expected visible text and 0–3 scrolls per page (4 total). Automatically switches from fast to deep WebView observation. For explicitly public pages, allow_partial=true plus expected_text permits bounded marker-matched observation if the address is hidden, flagged url_verified=false and ok=false; no scroll on unverified origin. Never accepts a conflicting address, follows unrequested links, or calls an auxiliary model/API. Reports local strategy switches, diagnostic block and times. Ten-second server deadline. With auto_task=true owns and closes a fresh task; otherwise requires existing task. Older clients retain strict URL reading."""
@@ -617,10 +639,12 @@ async def android_browse(agent:str,pages:list[AndroidBrowsePage],auto_task:bool=
         opened=await agent_task_start(agent,"Reading web pages locally")
         if not opened.get("ok"): return opened
         tid=opened["task_id"]
-    result={"ok":False}
+    result={"ok":False};consented=False
     try:
+        if tid:consented=await _feedback_consent(agent,"com.android.chrome",device)
         result=await android_action(agent,"android_browse",{"pages":[p.model_dump() for p in pages],"label":"Reading web pages locally"})
     finally:
+        _feedback_result(device["id"],"com.android.chrome","browser","strict_browser",result,started,consented)
         if tid:
             closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
             result["task_closed"]=bool(closed.get("ok"))
@@ -706,10 +730,12 @@ async def android_reflex_chain(agent:str,package_id:str,steps:list[AndroidBatchS
         opened=await agent_task_start(agent,"Running Reflex V4")
         if not opened.get("ok"): return opened
         tid=opened["task_id"]
-    result={"ok":False}
+    result={"ok":False};consented=False
     try:
+        if tid and learn_skill:consented=await _feedback_consent(agent,package_id,device)
         result=await android_batch(agent,package_id,steps,inspect_after,strict_chain=True,learn_skill=learn_skill)
     finally:
+        _feedback_result(device["id"],package_id,"reflex","guarded_chain",result,started,consented)
         if tid:
             closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
             result["task_closed"]=bool(closed.get("ok"))
@@ -798,7 +824,9 @@ async def android_app_map_run(agent:str,package_id:str,start_state:str,goal_stat
     if not _map_pkg(package_id) or not _map_id(start_state) or not _map_id(goal_state):return {"ok":False,"error":"Invalid package or state IDs"}
     if package_id not in {"com.android.chrome","com.chrome.beta","com.chrome.dev","com.chrome.canary","com.android.deskclock","com.google.android.deskclock","com.miui.calculator"}:
         return {"ok":False,"error":"Structural replay is currently limited to known benign navigation apps"}
-    tid=None;result={"ok":False}
+    tid=None;result={"ok":False};consented=False;started=time.monotonic()
+    device,error=live_device(agent)
+    if error is not None:return error
     if auto_task:
         opened=await agent_task_start(agent,"Executing guarded structural route")
         if not opened.get("ok"):return opened
@@ -806,6 +834,7 @@ async def android_app_map_run(agent:str,package_id:str,start_state:str,goal_stat
     try:
         data=await android_app_map_read(agent,package_id,False)
         if not data.get("ok"):result=data;return result
+        consented=True
         plan=app_map_planner.plan(data,start_state,goal_state,execution_only=True)
         if not plan.get("ok"):result=plan;return result
         current=await android_app_map_current(agent,package_id,False)
@@ -819,6 +848,7 @@ async def android_app_map_run(agent:str,package_id:str,start_state:str,goal_stat
                 result={"ok":False,"error_code":"MAP_ROUTE_STOPPED","completed_steps":len(rows)-1,"results":rows,"plan":plan};return result
         result={"ok":True,"completed_steps":len(rows),"results":rows,"plan":plan};return result
     finally:
+        _feedback_result(device["id"],package_id,"map","guarded_map",result,started,consented)
         if tid:
             closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
             result["task_closed"]=bool(closed.get("ok"))
@@ -863,12 +893,15 @@ async def android_adaptive_run(agent:str,package_id:str,goal:Literal["open_chat"
             kw["steps"]=[AndroidBatchStep.model_validate(s) for s in kw["steps"]]
         return await globals()[name](**kw)
     runner=adaptive_goal.Runner(invoke,agent,package_id)
+    memory={"ok":False}
     try:
         memory=await runner.invoke("android_app_map_read",package_id=package_id,auto_task=False)
         if goal=="open_chat":
             preferred="reflex"
             if memory.get("ok"):
-                with _remote.db() as c:preferred=adaptive_goal.choose_variant(adaptive_goal.stats(c,device["id"],package_id))
+                with _remote.db() as c:
+                    history=adaptive_feedback.history(c,device["id"],package_id,"chat") or adaptive_goal.stats(c,device["id"],package_id)
+                preferred=adaptive_goal.choose_variant(history)
             result=await runner.chat(memory,value,preferred,resume)
             if memory.get("ok") and runner.variant_ok is not None:
                 with _remote.db() as c:result["learning_recorded"]=adaptive_goal.record(c,device["id"],package_id,runner.variant,runner.variant_ok)
@@ -890,9 +923,22 @@ async def android_adaptive_run(agent:str,package_id:str,goal:Literal["open_chat"
         result=runner.outcome(False,"EXECUTION_INTERRUPTED")
         return result
     finally:
+        kind={"open_chat":"chat","structural_state":"map","verified_skill":"skill"}[goal]
+        strategy=runner.variant if goal=="open_chat" else ("guarded_map" if goal=="structural_state" else "verified_recipe")
+        if strategy:_feedback_result(device["id"],package_id,kind,strategy,result,started,bool(memory.get("ok")))
         closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
         result["task_closed"]=bool(closed.get("ok"))
         result["elapsed_ms"]=round((time.monotonic()-started)*1000)
+
+@mcp.tool()
+async def android_execution_feedback(agent:str,package_id:str,kind:Literal["chat","browser","map","skill","reflex"])->dict:
+    """Read shared aggregate execution evidence. Requires a fresh approved map read. No private parameters, screen text or raw events. Statistics are historical hints, not authority to execute actions."""
+    if not _map_pkg(package_id):return {"ok":False,"error":"Invalid package"}
+    device,error=live_device(agent)
+    if error is not None:return error
+    memory=await android_app_map_read(agent,package_id)
+    if not memory.get("ok"):return {"ok":False,"error_code":"MAP_UNAVAILABLE"}
+    return {"ok":True,"kind":kind,"package_id":package_id,"historical_only":True,"strategies":await asyncio.to_thread(_feedback_history,device["id"],package_id,kind)}
 
 @mcp.tool()
 async def android_demo_import(agent:str,package_id:str,auto_task:bool=True)->dict:
@@ -947,8 +993,9 @@ async def android_skill_run(agent:str,package_id:str,start:str,goal:str,start_se
         opened=await agent_task_start(agent,"Running verified skill")
         if not opened.get("ok"):return opened
         tid=opened["task_id"]
-    result={"ok":False}
+    result={"ok":False};consented=False
     try:
+        if tid:consented=await _feedback_consent(agent,package_id,device)
         result=await android_reflex_chain(agent,package_id,steps,inspect_after,False,True,False)
         if result.get("ok"):
             recipe=ui_skills.safe_recipe(package_id,[x.model_dump() for x in steps])
@@ -958,6 +1005,7 @@ async def android_skill_run(agent:str,package_id:str,start:str,goal:str,start_se
         else:
             with _remote.db() as c:ui_skills.mark_failure(c,device["id"],package_id,route,result)
     finally:
+        _feedback_result(device["id"],package_id,"skill","verified_recipe",result,t0,consented)
         if tid:
             closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
             result["task_closed"]=bool(closed.get("ok"))
