@@ -143,14 +143,18 @@ public final class PhoneAccess extends AccessibilityService {
         final AccessibilityNodeInfo node;
         final List<Integer> path;
         final boolean web;
-        LiveNode(AccessibilityNodeInfo node,List<Integer> path) {this(node,path,false);}
-        LiveNode(AccessibilityNodeInfo node,List<Integer> path,boolean web) {this.node=node;this.path=path;this.web=web;}
+        final int nextChild;
+        LiveNode(AccessibilityNodeInfo node,List<Integer> path) {this(node,path,false,-1);}
+        LiveNode(AccessibilityNodeInfo node,List<Integer> path,boolean web) {this(node,path,web,-1);}
+        LiveNode(AccessibilityNodeInfo node,List<Integer> path,boolean web,int nextChild) {
+            this.node=node;this.path=path;this.web=web;this.nextChild=nextChild;
+        }
     }
     private String streamLabel(AccessibilityNodeInfo n) {
         if (n.isEditable()) return "Editable field";
         String name=cap(n.getContentDescription(),160);
         if (name.isEmpty()) name=cap(n.getText(),160);
-        if (!name.isEmpty() || !clickable(n) || n.getChildCount()>6) return name;
+        if (!name.isEmpty() || (!clickable(n) && !n.isSelected() && !n.isCheckable()) || n.getChildCount()>6) return name;
         String single="";
         for (int i=0;i<n.getChildCount();i++) {
             AccessibilityNodeInfo child=n.getChild(i);
@@ -193,7 +197,23 @@ public final class PhoneAccess extends AccessibilityService {
             long deadline=started+(deep?Math.min(700,360+liveDeepPass*110):180);
             int nodeLimit=deep?1000:320;
             while (!queue.isEmpty() && scanned<nodeLimit && elements.length()<64 && SystemClock.elapsedRealtime()<deadline) {
-                LiveNode entry=queue.removeFirst();AccessibilityNodeInfo n=entry.node;scanned++;
+                LiveNode entry=queue.removeFirst();AccessibilityNodeInfo n=entry.node;
+                if(entry.nextChild>=0) {
+                    try {
+                        int i=entry.nextChild,count=n.getChildCount();
+                        if(i<count && i<128) {
+                            if(i+1<count && i+1<128)queue.addFirst(new LiveNode(AccessibilityNodeInfo.obtain(n),entry.path,true,i+1));
+                            else if(i+1<count)truncated=true;
+                            AccessibilityNodeInfo child=n.getChild(i);
+                            if(child!=null){
+                                List<Integer> path=new ArrayList<>(entry.path);path.add(i);
+                                queue.addFirst(new LiveNode(child,path,true));
+                            }
+                        }
+                    }finally{n.recycle();}
+                    continue;
+                }
+                scanned++;
                 try {
                     if (sensitive(n) || n.getWindowId()!=root.getWindowId()) continue;
                     Rect bounds=new Rect();n.getBoundsInScreen(bounds);
@@ -225,19 +245,9 @@ public final class PhoneAccess extends AccessibilityService {
                     int count=n.getChildCount();
                     boolean inWeb=deep && (entry.web || "android.webkit.WebView".equals(String.valueOf(n.getClassName())));
                     if (inWeb) {
-                        // Push a continuation in reverse order so first visible
-                        // descendants are processed depth-first.
-                        int capCount=Math.min(count,128);
-                        if(capCount<count)truncated=true;
-                        ArrayList<LiveNode> children=new ArrayList<>();
-                        for(int i=0;i<capCount;i++) {
-                            if(queue.size()+children.size()>=nodeLimit || SystemClock.elapsedRealtime()>=deadline){truncated=true;break;}
-                            AccessibilityNodeInfo child=n.getChild(i);
-                            if(child==null)continue;
-                            List<Integer> path=new ArrayList<>(entry.path);path.add(i);
-                            children.add(new LiveNode(child,path,true));
-                        }
-                        for(int i=children.size()-1;i>=0;i--)queue.addFirst(children.get(i));
+                        // Lazy depth-first traversal: fetch just one child at
+                        // a time. Avoid eagerly materializing wide web rows.
+                        if(count>0)queue.addFirst(new LiveNode(AccessibilityNodeInfo.obtain(n),entry.path,true,0));
                     } else {
                         for (int i=0;i<count;i++) {
                             if (queue.size()>=nodeLimit || SystemClock.elapsedRealtime()>=deadline) {truncated=true;break;}
@@ -301,7 +311,8 @@ public final class PhoneAccess extends AccessibilityService {
             String expect=args.optString("expect");
             boolean selected=args.optBoolean("expect_selected",false);
             String before=expect.isEmpty()?"unknown":learnProbe(root,expect,selected,Math.min(expires-1200,SystemClock.elapsedRealtime()+220));
-            if(!liveAllowed() || !sameForeground(root) || result.isDone() || SystemClock.elapsedRealtime()>=expires-300) {
+            if(!liveAllowed() || !sameForeground(root) || !node.refresh() || !validClickNode(node,root.getWindowId()) ||
+                !target.identity.equals(stableIdentity(node)) || result.isDone() || SystemClock.elapsedRealtime()>=expires-300) {
                 result.complete(failure("LIVE_STALE","Foreground or permission changed before click"));return;
             }
             boolean accepted=node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
@@ -463,13 +474,13 @@ public final class PhoneAccess extends AccessibilityService {
     private String semanticName(AccessibilityNodeInfo node) {
         if (sensitive(node)) return "";
         String name=label(node);
-        if (!name.isEmpty() || !clickable(node) || node.getChildCount()>8) return name;
+        if (!name.isEmpty() || (!clickable(node) && !node.isSelected() && !node.isCheckable()) || node.getChildCount()>8) return name;
         String childName="";
         for (int i=0;i<node.getChildCount();i++) {
             AccessibilityNodeInfo child=node.getChild(i);
             if (child==null) continue;
             try {
-                if (sensitive(child)) return "";
+                if (sensitive(child) || child.isEditable()) return "";
                 String candidate=child.isVisibleToUser()?label(child):"";
                 if (!candidate.isEmpty()) {
                     if (!childName.isEmpty()) return "";
@@ -1187,7 +1198,7 @@ public final class PhoneAccess extends AccessibilityService {
         if (node.getWindowId()!=windowId || sensitive(node) ||
             !node.isVisibleToUser() || !node.isEnabled()) return false;
         Rect b=new Rect(); node.getBoundsInScreen(b);
-        return !b.isEmpty() && (exactLabel(node,term) || (op.equals("click") && normalized(semanticName(node)).equals(term))) &&
+        return !b.isEmpty() && (exactLabel(node,term) || ((op.equals("click") || op.equals("selected")) && normalized(semanticName(node)).equals(term))) &&
             (!op.equals("click") || clickable(node)) &&
             (!op.equals("selected") || node.isSelected() || node.isChecked()) &&
             (!op.equals("type") || node.isEditable());
@@ -1521,7 +1532,7 @@ public final class PhoneAccess extends AccessibilityService {
             results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; verification interrupted"); return;
         }
         AccessibilityNodeInfo root=observationRoot();
-        boolean verified=false;
+        boolean verified=false,verificationIncomplete=true;
         try {
             if (root==null || protectedWindow(root) || !pkg.equals(foreground(root)) || hasSensitiveFocus(root)) {
                 results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; foreground changed"); return;
@@ -1531,7 +1542,7 @@ public final class PhoneAccess extends AccessibilityService {
                 results.put(row); finishBatch(session,pkg,results,false,result,false,guard); return;
             }
             ExactSearch search=exactNodes(root,expect,"wait",Math.min(until,expires-1200));
-            try { verified=!search.nodes.isEmpty(); } finally { recycleNodes(search.nodes); }
+            try { verified=!search.nodes.isEmpty();verificationIncomplete=search.incomplete; } finally { recycleNodes(search.nodes); }
         } catch (RuntimeException failure) {
             results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; verification failed"); return;
         } finally { if (root!=null) root.recycle(); }
@@ -1544,7 +1555,7 @@ public final class PhoneAccess extends AccessibilityService {
         } else if (SystemClock.elapsedRealtime()<until) {
             awaitUi(pkg,result,() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,until,dispatched),strictReflex?15:35,strictReflex?90:150);
         } else {
-            if("click".equals(row.optString("op")))attachLearn(row,activeLearnKey,"not_verified");
+            if("click".equals(row.optString("op")))attachLearn(row,activeLearnKey,verificationIncomplete||!"absent".equals(activeLearnBefore)?"unknown":"not_verified");
             results.put(row); finishBatch(session,pkg,results,inspect,result,false,"Action accepted but expected label did not appear; not retried");
         }
     }
