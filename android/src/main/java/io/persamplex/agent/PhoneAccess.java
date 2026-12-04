@@ -385,6 +385,7 @@ public final class PhoneAccess extends AccessibilityService {
     }
     private long mapLastScan;
     private String mapLastPackage="";
+    private int mapSparseRetries;
     private String mapScheduledPackage="";
     private final Runnable mapProbe=()->{
         mapScheduledPackage="";
@@ -404,10 +405,14 @@ public final class PhoneAccess extends AccessibilityService {
         try{
             String pkg=String.valueOf(root.getPackageName());
             if(!force&&pkg.equals(mapLastPackage)&&now-mapLastScan<650)return;
+            if(!pkg.equals(mapLastPackage))mapSparseRetries=0;
             mapLastScan=now;mapLastPackage=pkg;
             if(!map.eligible(pkg)||protectedWindow(root)||hasSensitiveFocus(root)){map.resetContext();return;}
             try(AppMap.Frame frame=AppMap.capture(root,pkg,SystemClock.elapsedRealtime()+260)){
                 map.observe(frame);
+                if((frame.incomplete||frame.nodes.isEmpty())&&mapSparseRetries<1&&!liveBusy){
+                    mapSparseRetries++;main.removeCallbacks(mapProbe);mapScheduledPackage=pkg;main.postDelayed(mapProbe,900);
+                }
             }
         }finally{root.recycle();}
     }

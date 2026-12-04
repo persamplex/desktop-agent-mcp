@@ -74,9 +74,9 @@ public final class LearningActivity extends Activity {
     private void updateMapSummary(){
         if(mapSummary==null)return;
         AppMap maps=AppMap.get(this);JSONArray rows=maps.catalog(false).optJSONArray("apps");
-        int states=0,routes=0,n=rows==null?0:rows.length();
-        for(int i=0;i<n;i++){JSONObject a=rows.optJSONObject(i);if(a!=null){states+=a.optInt("states");routes+=a.optInt("transitions");}}
-        mapSummary.setText((maps.enabled()?"AUTO LEARNING":"PAUSED")+"  ·  "+n+" apps  ·  "+states+" states  ·  "+routes+" routes");
+        int states=0,routes=0,mapped=0,n=rows==null?0:rows.length();
+        for(int i=0;i<n;i++){JSONObject a=rows.optJSONObject(i);if(a!=null){states+=a.optInt("states");routes+=a.optInt("transitions");if(a.optInt("states")>0)mapped++;}}
+        mapSummary.setText((maps.enabled()?"AUTO LEARNING":"PAUSED")+"  ·  "+mapped+"/"+n+" apps mapped  ·  "+states+" states  ·  "+routes+" routes");
     }
     private void showMaps(){
         AppMap maps=AppMap.get(this);JSONArray rows=maps.catalog(false).optJSONArray("apps");
@@ -91,6 +91,7 @@ public final class LearningActivity extends Activity {
                     JSONObject n=nodes.optJSONObject(k);if(!n.optString("label").isEmpty())body.append("  ").append(n.optString("label")).append(n.optBoolean("stable")?" ✓":" · candidate").append("\n");
                 }body.append("\n");
             }
+            if(states==null)body.append(map.optString("error","No eligible controls yet")).append("\n");
             body.append("Observed routes: ").append(edges==null?0:edges.length());
             new AlertDialog.Builder(this).setTitle(appName(packages[i])).setMessage(body.toString()).setPositiveButton("Close",null).show();
         }).setNegativeButton("Close",null).show();

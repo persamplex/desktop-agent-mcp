@@ -107,7 +107,7 @@ final class AppMap {
             JSONObject states=obj(a,"states"),edges=obj(a,"edges");
             for(String s:keys(states))if(n-obj(states,s).optLong("stamp")>TTL){states.remove(s);dirty=true;}
             for(String e:keys(edges)){JSONObject r=obj(edges,e);if(!states.has(r.optString("from"))||!states.has(r.optString("to"))||n-r.optLong("stamp")>TTL){edges.remove(e);dirty=true;}}
-            if(states.length()==0){apps.remove(p);dirty=true;}
+            if(states.length()==0&&!a.has("coverage")){apps.remove(p);dirty=true;}
         }
         trim(apps,MAX_APPS);
     }
@@ -138,7 +138,7 @@ final class AppMap {
                 Node n=nodes.get(k);if(!n.parent.isEmpty()&&!nodes.containsKey(n.parent)){nodes.remove(k);AccessibilityNodeInfo old=targets.remove(k);if(old!=null)old.recycle();incomplete=true;removed=true;}
             }}while(removed);
             if(nodes.isEmpty())return;
-            StringBuilder s=new StringBuilder(pkg).append(incomplete?"|partial":"|complete");
+            StringBuilder s=new StringBuilder(pkg);if(incomplete)s.append("|partial");
             for(Node n:nodes.values())s.append('|').append(n.key).append(':').append(n.selected);
             id=UiAtlas.digest(s.toString());
         }
@@ -164,7 +164,7 @@ final class AppMap {
         // A fixed native navigation ID (e.g. feed_tab or profile_tab)
         // is not the feed/profile content. Never exempt a scrollable branch.
         String suffix=id.startsWith(pkg.toLowerCase(Locale.ROOT)+":id/")?id.substring(pkg.length()+4):"";
-        if(!StructuralPolicy.safeResource(suffix)&&id.matches(".*(conversation|message|chat_list|feed|timeline|web_content|webview|compositor|account|credential|password|suggestion|autocomplete|history_list|bookmark_list|download_list|profile|contact|notification|payment|address_list).*"))return true;
+        if(!StructuralPolicy.safeResource(suffix)&&suffix.matches(".*(conversation|message|chat_list|feed|timeline|web_content|webview|compositor|account|credential|password|suggestion|autocomplete|history_list|bookmark_list|download_list|profile|contact|notification|payment|address_list).*"))return true;
         return chrome(pkg)&&role.equals("custom")&&n.getChildCount()>0;
     }
     private static String safeLabel(AccessibilityNodeInfo n){
@@ -205,8 +205,7 @@ final class AppMap {
         String id=resource(n,f.pkg),label=safeLabel(n);
         String rawId=n.getViewIdResourceName(),suffix=rawId!=null&&rawId.startsWith(f.pkg+":id/")?rawId.substring(f.pkg.length()+4):"";
         String fixed=StructuralPolicy.resourceLabel(suffix),description=StructuralPolicy.description(n.getContentDescription());
-        if(!fixed.isEmpty())label=fixed;
-        else if(label.isEmpty())label=description;
+        if(label.isEmpty())label=description.isEmpty()?fixed:description;
         boolean click=n.isEnabled()&&n.isClickable()&&!n.isEditable();
         // Keep only semantic controls and recognized structural containers.
         boolean structural=anchor(n,f.pkg);
@@ -233,16 +232,28 @@ final class AppMap {
         }
     }
     synchronized String observe(Frame f){
-        if(!eligible(f.pkg)||f.id.isEmpty()){resetContext();return "";}
+        if(!eligible(f.pkg)){resetContext();return "";}
         long clock=SystemClock.elapsedRealtime(),stamp=now();long v=version(f.pkg);if(v<0)return "";
         JSONObject a=apps.optJSONObject(f.pkg);
         if(a==null||a.optLong("version",-1)!=v){a=HubService.object("version",v,"states",new JSONObject(),"edges",new JSONObject());put(apps,f.pkg,a);}
         JSONObject states=obj(a,"states"),edges=obj(a,"edges");
+        if(f.id.isEmpty()){
+            // Local aggregate coverage only. No raw content or event history.
+            if(states.length()==0){
+                String coverage=f.incomplete?"scan_limited":"no_safe_controls";
+                if(!coverage.equals(a.optString("coverage"))||stamp-a.optLong("stamp")>15000){
+                    put(a,"coverage",coverage);put(a,"stamp",stamp);dirty=true;
+                    trim(apps,MAX_APPS);flush(false);
+                }
+            }
+            resetContext();return "";
+        }
+        put(a,"coverage","mapped");
         JSONObject state=states.optJSONObject(f.id);
         boolean visit=!f.pkg.equals(previousPkg)||!f.id.equals(previousState);
         // A state visit, not every content-change event, is evidence. Periodic
         // samples count at most once per 15 seconds while the state remains.
-        boolean sample=visit||state==null||clock-previousAt>=15000;
+        boolean sample=state==null||(!f.incomplete&&visit&&!previousPkg.isEmpty())||stamp-state.optLong("stamp")>=15000;
         if(state==null){state=HubService.object("seen",0,"nodes",new JSONObject(),"partial",f.incomplete);put(states,f.id,state);}
         if(sample){
             put(state,"seen",inc(state.optInt("seen")));put(state,"stamp",stamp);
@@ -285,8 +296,7 @@ final class AppMap {
         if(!eligible(pkg)||!pkg.equals(previousPkg)||SystemClock.elapsedRealtime()-previousAt>30000||source==null||source.getWindowId()!=previousWindow||sensitive(source)||source.isEditable()||!pkg.equals(String.valueOf(source.getPackageName())))return;
         String label=safeLabel(source),r=role(source),resource=resource(source,pkg);
         String rawId=source.getViewIdResourceName(),suffix=rawId!=null&&rawId.startsWith(pkg+":id/")?rawId.substring(pkg.length()+4):"";
-        String fixed=StructuralPolicy.resourceLabel(suffix);if(!fixed.isEmpty())label=fixed;
-        else if(label.isEmpty())label=StructuralPolicy.description(source.getContentDescription());
+        String fixed=StructuralPolicy.resourceLabel(suffix);if(label.isEmpty()){String description=StructuralPolicy.description(source.getContentDescription());label=description.isEmpty()?fixed:description;}
         if(label.isEmpty())return;
         JSONObject nodes=obj(obj(obj(obj(apps,pkg),"states"),previousState),"nodes");
         String match="";
@@ -316,19 +326,19 @@ final class AppMap {
         if(remote&&(!enabled()||!sharing()))return HubService.object("ok",false,"error_code","MAP_SHARING_DISABLED","error","Enable structural map sharing locally");
         prune();JSONArray out=new JSONArray();
         for(String pkg:keys(apps)){JSONObject a=obj(apps,pkg);JSONObject states=obj(a,"states");int partial=0,controls=0;for(String k:keys(states)){JSONObject st=obj(states,k);if(st.optBoolean("partial"))partial++;for(String node:keys(obj(st,"nodes")))if(obj(obj(st,"nodes"),node).optBoolean("clickable"))controls++;}
-            out.put(HubService.object("package_id",pkg,"states",states.length(),"partial_states",partial,"controls",controls,"transitions",obj(a,"edges").length()));}
+            out.put(HubService.object("package_id",pkg,"states",states.length(),"partial_states",partial,"controls",controls,"coverage",states.length()>0?"mapped":a.optString("coverage","no_safe_controls"),"transitions",obj(a,"edges").length()));}
         flush(false);return HubService.object("ok",true,"apps",out,"historical_only",true);
     }
     synchronized JSONObject read(String pkg,boolean remote){
         if(remote&&(!eligible(pkg)||!sharing()))return HubService.object("ok",false,"error_code","MAP_SHARING_DISABLED","error","Structural learning or sharing is disabled, or this app is excluded");
         prune();JSONObject a=apps.optJSONObject(pkg);if(a==null)return HubService.object("ok",false,"error_code","MAP_NOT_LEARNED","error","No structural observations yet");
-        JSONObject states=obj(a,"states"),edges=obj(a,"edges");JSONArray ss=new JSONArray(),ee=new JSONArray();
+        JSONObject states=obj(a,"states"),edges=obj(a,"edges");if(states.length()==0)return HubService.object("ok",false,"error_code","MAP_NO_SAFE_CONTROLS","error","App scanned, but no eligible navigation controls were retained","coverage",a.optString("coverage","no_safe_controls"));JSONArray ss=new JSONArray(),ee=new JSONArray();
         // Global presence is reported separately from state-local support:
         // menu controls may be permanent in their own state, not globally visible.
         Map<String,Integer> occurrences=new HashMap<>(),familyTotals=new HashMap<>();Map<String,Map<String,Integer>> familyNodes=new HashMap<>();int total=0;
-        for(String s:keys(states)){JSONObject st=obj(states,s),ns=obj(st,"nodes");int n=st.optInt("seen");total+=n;String family=family(ns);familyTotals.put(family,familyTotals.getOrDefault(family,0)+n);Map<String,Integer> counts=familyNodes.computeIfAbsent(family,k->new HashMap<>());for(String k:keys(ns)){int seen=obj(ns,k).optInt("seen");occurrences.put(k,occurrences.getOrDefault(k,0)+seen);counts.put(k,counts.getOrDefault(k,0)+seen);}}
+        for(String s:keys(states)){JSONObject st=obj(states,s),ns=obj(st,"nodes");int n=st.optInt("seen");total+=n;String family=(st.optBoolean("partial")?"partial:":"")+family(ns);familyTotals.put(family,familyTotals.getOrDefault(family,0)+n);Map<String,Integer> counts=familyNodes.computeIfAbsent(family,k->new HashMap<>());for(String k:keys(ns)){int seen=obj(ns,k).optInt("seen");occurrences.put(k,occurrences.getOrDefault(k,0)+seen);counts.put(k,counts.getOrDefault(k,0)+seen);}}
         for(String s:keys(states)){
-            JSONObject st=obj(states,s),ns=obj(st,"nodes");JSONArray nn=new JSONArray();int visits=st.optInt("seen");String family=family(ns);int familyTotal=familyTotals.getOrDefault(family,visits);Map<String,Integer> counts=familyNodes.get(family);
+            JSONObject st=obj(states,s),ns=obj(st,"nodes");JSONArray nn=new JSONArray();int visits=st.optInt("seen");String family=(st.optBoolean("partial")?"partial:":"")+family(ns);int familyTotal=familyTotals.getOrDefault(family,visits);Map<String,Integer> counts=familyNodes.get(family);
             for(String k:keys(ns)){JSONObject n=obj(ns,k);try{JSONObject copy=new JSONObject(n.toString());put(copy,"state_support",confidence(n.optInt("seen"),visits));put(copy,"global_support",confidence(occurrences.getOrDefault(k,0),total));double support=confidence(counts.getOrDefault(k,0),familyTotal);put(copy,"context_support",support);put(copy,"stable",!st.optBoolean("partial")&&visits>=2&&n.optInt("seen")>=2&&support>=.60);nn.put(copy);}catch(JSONException ignored){}}
             ss.put(HubService.object("id",s,"context_family",family,"visits",visits,"nodes",nn,"partial",st.optBoolean("partial"),"stable",!st.optBoolean("partial")&&visits>=2));
         }
@@ -342,7 +352,7 @@ final class AppMap {
         if(!eligible(pkg)||!sharing())return false;
         prune();JSONObject a=obj(apps,pkg),ss=obj(a,"states"),es=obj(a,"edges"),s=obj(ss,from),n=obj(obj(s,"nodes"),action);
         if(s.optBoolean("partial")||obj(ss,to).optBoolean("partial")||!ss.has(to)||obj(ss,to).optInt("seen")<2||s.optInt("seen")<2||n.optInt("seen")<2||!n.optBoolean("clickable")||!REPLAY.contains(n.optString("label")))return false;
-        String family=family(obj(s,"nodes"));int total=0,seen=0;for(String state:keys(ss)){JSONObject x=obj(ss,state),ns=obj(x,"nodes");if(family.equals(family(ns))){total+=x.optInt("seen");seen+=obj(ns,action).optInt("seen");}}
+        String family=family(obj(s,"nodes"));int total=0,seen=0;for(String state:keys(ss)){JSONObject x=obj(ss,state),ns=obj(x,"nodes");if(!x.optBoolean("partial")&&family.equals(family(ns))){total+=x.optInt("seen");seen+=obj(ns,action).optInt("seen");}}
         if(confidence(seen,total)<.60)return false;
         // Limit automatic replay to well understood benign app navigation.
         if(!(chrome(pkg)||pkg.equals("com.android.deskclock")||pkg.equals("com.google.android.deskclock")||pkg.equals("com.miui.calculator")))return false;
