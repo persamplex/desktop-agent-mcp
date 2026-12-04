@@ -36,3 +36,7 @@ This permission is powerful: it allows the trusted private gateway to execute CM
 The server exposes `agent_terminal` to open a visible CMD or PowerShell window and `agent_command` to run a noninteractive CMD command line and return stdout, stderr, exit code, duration and timeout status. Full CMD syntax is supported; requests are bounded by the current ten-second transport deadline and output limits. The working directory defaults to the current user's home directory. A command can have side effects even if it times out. The implementation uses a Windows Job Object to stop attached subprocesses on completion or revocation; it is not a guarantee of undoing actions or stopping processes outside that job. Do not automatically retry uncertain commands.
 
 The new terminal implementation has passed source syntax and command-validation tests, but real Windows command execution is pending the v0.20 build and local permission grant.
+
+## Automated releases
+
+Changes merged into `main` under `windows/` trigger the Windows release workflow. The build must pass the standalone smoke test before GitHub publishes `DesktopAgentHub.exe`, its SHA-256 checksum and the test report. Check the [Actions](https://github.com/persamplex/desktop-agent-mcp/actions) page for build progress and [Releases](https://github.com/persamplex/desktop-agent-mcp/releases) for completed builds. A local `git pull` by itself does not trigger GitHub Actions.
