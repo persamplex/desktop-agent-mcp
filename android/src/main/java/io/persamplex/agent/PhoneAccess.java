@@ -115,6 +115,8 @@ public final class PhoneAccess extends AccessibilityService {
     }
     private String normalized(String value) {
         return value.replace('ي','ی').replace('ك','ک').replace('\u200c',' ')
+            .replaceAll("[\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]","")
+            .replace('\u00a0',' ').replace('\u202f',' ')
             .trim().toLowerCase(Locale.ROOT).replaceAll("\\s+"," ");
     }
     private boolean clickable(AccessibilityNodeInfo node) {
@@ -638,26 +640,97 @@ public final class PhoneAccess extends AccessibilityService {
         }
         runBatchStep(session,pkg,steps,0,new JSONArray(),args.optBoolean("inspect_after",true),result,expires);
     }
-    private List<AccessibilityNodeInfo> exactNodes(AccessibilityNodeInfo root,String wanted,String op) {
+    private boolean exactLabel(AccessibilityNodeInfo node,String term) {
+        // Chromium virtual nodes may expose the accessible name only as a
+        // content description or hint, not as searchable Android text.
+        return normalized(label(node)).equals(term) ||
+            normalized(cap(node.getContentDescription(),240)).equals(term) ||
+            normalized(cap(node.getText(),1000)).equals(term) ||
+            (node.isEditable() && normalized(cap(node.getHintText(),240)).equals(term));
+    }
+    private boolean eligibleExact(AccessibilityNodeInfo node,int windowId,String term,String op) {
+        if (node.getWindowId()!=windowId || sensitive(node) ||
+            !node.isVisibleToUser() || !node.isEnabled()) return false;
+        Rect b=new Rect(); node.getBoundsInScreen(b);
+        return !b.isEmpty() && exactLabel(node,term) &&
+            (!op.equals("click") || clickable(node)) &&
+            (!op.equals("type") || node.isEditable());
+    }
+    private boolean distinctExact(List<AccessibilityNodeInfo> found,AccessibilityNodeInfo node) {
+        for (AccessibilityNodeInfo prior:found) if (prior.equals(node)) return false;
+        return true;
+    }
+    private static final class ExactSearch {
+        final List<AccessibilityNodeInfo> nodes=new ArrayList<>();
+        boolean incomplete;
+        String source="native";
+    }
+    private boolean enoughExact(ExactSearch search,String op) {
+        return search.nodes.size()>=(op.equals("wait")?1:2);
+    }
+    private ExactSearch exactNodes(AccessibilityNodeInfo root,String wanted,String op,long deadline) {
         String term=normalized(wanted);
-        List<AccessibilityNodeInfo> found=new ArrayList<>();
-        List<AccessibilityNodeInfo> candidates=root.findAccessibilityNodeInfosByText(wanted);
-        if (candidates!=null) for (AccessibilityNodeInfo node:candidates) {
-            if (node==null) continue;
-            boolean usable=false;
-            try {
-                Rect b=new Rect(); node.getBoundsInScreen(b);
-                usable=node.getWindowId()==root.getWindowId() && !sensitive(node) &&
-                    node.isVisibleToUser() && node.isEnabled() && !b.isEmpty() &&
-                    normalized(label(node)).equals(term) &&
-                    (!op.equals("click") || clickable(node)) && (!op.equals("type") || node.isEditable());
-                if (usable) {
-                    for (AccessibilityNodeInfo prior:found) if (prior.equals(node)) { usable=false; break; }
-                }
-                if (usable) found.add(node);
-            } finally { if (!usable) node.recycle(); }
+        ExactSearch search=new ExactSearch();
+        boolean chrome=foreground(root).startsWith("com.android.chrome");
+        // Preserve the cheap native search for ordinary Android apps. Chrome
+        // often returns no virtual web nodes from findAccessibilityNodeInfosByText.
+        if (!chrome) {
+            List<AccessibilityNodeInfo> candidates=root.findAccessibilityNodeInfosByText(wanted);
+            if (candidates!=null) for (AccessibilityNodeInfo node:candidates) {
+                if (node==null) continue;
+                boolean keep=false;
+                try {
+                    keep=!enoughExact(search,op) && eligibleExact(node,root.getWindowId(),term,op)
+                        && distinctExact(search.nodes,node);
+                    if (keep) search.nodes.add(node);
+                } finally { if (!keep) node.recycle(); }
+            }
+            if (!search.nodes.isEmpty()) return search;
         }
-        return found;
+        search.source="tree";
+        Rect frame=new Rect(); root.getBoundsInScreen(frame);
+        ScanBudget budget=new ScanBudget(deadline,1800);
+        try {
+            scanExact(root,root.getWindowId(),frame,term,op,search,budget,0,chrome);
+            search.incomplete=budget.truncated;
+            return search;
+        } catch (RuntimeException failure) {
+            recycleNodes(search.nodes);
+            throw failure;
+        }
+    }
+    private void scanExact(AccessibilityNodeInfo node,int windowId,Rect frame,String term,String op,
+                           ExactSearch search,ScanBudget budget,int depth,boolean chrome) {
+        if (enoughExact(search,op) || budget.exhausted()) return;
+        budget.visited++;
+        if (sensitive(node) || node.getWindowId()!=windowId) return;
+        if (eligibleExact(node,windowId,term,op) && distinctExact(search.nodes,node)) {
+            search.nodes.add(AccessibilityNodeInfo.obtain(node));
+            if (enoughExact(search,op)) return;
+        }
+        int count=node.getChildCount();
+        if (count==0) return;
+        if (depth>=48) { budget.truncated=true; return; }
+        // Chromium exposes offscreen web items with empty or out-of-viewport
+        // bounds. Skip those subtrees only when the node is also invisible,
+        // never merely because its label is blank.
+        if (chrome && depth>2 && !node.isVisibleToUser()) {
+            Rect bounds=new Rect(); node.getBoundsInScreen(bounds);
+            if (bounds.isEmpty() || !Rect.intersects(frame,bounds)) return;
+        }
+        for (int i=0;i<count && !enoughExact(search,op);i++) {
+            if (budget.exhausted()) return;
+            AccessibilityNodeInfo child=node.getChild(i);
+            if (child==null) continue;
+            try { scanExact(child,windowId,frame,term,op,search,budget,depth+1,chrome); }
+            finally { child.recycle(); }
+        }
+    }
+    private boolean sameForeground(AccessibilityNodeInfo original) {
+        AccessibilityNodeInfo active=observationRoot();
+        try { return active!=null && !protectedWindow(active) && !hasSensitiveFocus(active)
+            && window(active).equals(window(original)); }
+        finally { if (active!=null) active.recycle(); }
     }
     private void recycleNodes(List<AccessibilityNodeInfo> nodes) {
         for (AccessibilityNodeInfo node:nodes) node.recycle();
@@ -684,7 +757,7 @@ public final class PhoneAccess extends AccessibilityService {
             finishBatch(session,pkg,results,false,result,false,"Permission changed or batch deadline reached"); return;
         }
         if (i>=steps.length()) { finishBatch(session,pkg,results,inspect,result,true,""); return; }
-        long until=Math.min(expires-1200,SystemClock.elapsedRealtime()+1000);
+        long until=Math.min(expires-1200,SystemClock.elapsedRealtime()+1400);
         attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until);
     }
     private void attemptBatchStep(HubService session,String pkg,JSONArray steps,int i,JSONArray results,
@@ -697,21 +770,24 @@ public final class PhoneAccess extends AccessibilityService {
         String op=step.optString("op"),wanted=step.optString("label"),expect=step.optString("expect");
         AccessibilityNodeInfo root=observationRoot();
         if (root==null) { finishBatch(session,pkg,results,false,result,false,"No foreground window"); return; }
-        boolean found=false,accepted=false,ambiguous=false;
+        boolean found=false,accepted=false,ambiguous=false,incomplete=false;
+        String resolver="native";
         try {
             if (protectedWindow(root) || !pkg.equals(foreground(root)) || hasSensitiveFocus(root)) {
                 finishBatch(session,pkg,results,false,result,false,"Foreground changed or protected input is focused"); return;
             }
-            List<AccessibilityNodeInfo> nodes=exactNodes(root,wanted,op);
+            ExactSearch search=exactNodes(root,wanted,op,Math.min(until,expires-1200));
+            List<AccessibilityNodeInfo> nodes=search.nodes;
+            resolver=search.source;
             try {
                 found=!nodes.isEmpty();
+                incomplete=search.incomplete;
                 ambiguous=nodes.size()>1 && !op.equals("wait");
                 if (op.equals("wait")) accepted=found;
-                else if (nodes.size()==1) {
+                else if (nodes.size()==1 && !incomplete) {
                     AccessibilityNodeInfo node=nodes.get(0);
-                    if (node.refresh() && !sensitive(node) && node.isVisibleToUser() && node.isEnabled()
-                        && node.getWindowId()==root.getWindowId() && normalized(label(node)).equals(normalized(wanted))
-                        && session.authorized() && SystemClock.elapsedRealtime()<expires-1100) {
+                    if (node.refresh() && eligibleExact(node,root.getWindowId(),normalized(wanted),op)
+                        && sameForeground(root) && session.authorized() && SystemClock.elapsedRealtime()<expires-1100) {
                         accepted=op.equals("click")?node.performAction(AccessibilityNodeInfo.ACTION_CLICK):setText(node,step.optString("text"));
                         invalidateRefs();
                     }
@@ -725,11 +801,13 @@ public final class PhoneAccess extends AccessibilityService {
             main.postDelayed(() -> attemptBatchStep(session,pkg,steps,i,results,inspect,result,expires,until),100); return;
         }
         if (!accepted) {
-            finishBatch(session,pkg,results,inspect,result,false,found?"Action rejected; not retried":"Exact label not found at step "+(i+1)); return;
+            String reason=incomplete?"Exact-label scan incomplete; uniqueness not verified at step "+(i+1):
+                found?"Action rejected; not retried":"Exact label not found at step "+(i+1);
+            finishBatch(session,pkg,results,inspect,result,false,reason); return;
         }
-        JSONObject row=response("step",i+1,"op",op,"label",wanted,"action_accepted",true,"verified",op.equals("wait"));
+        JSONObject row=response("step",i+1,"op",op,"label",wanted,"action_accepted",true,"verified",op.equals("wait"),"resolver",resolver);
         if (!expect.isEmpty()) {
-            long verifyUntil=Math.min(expires-1200,SystemClock.elapsedRealtime()+1200);
+            long verifyUntil=Math.min(expires-1200,SystemClock.elapsedRealtime()+1800);
             main.postDelayed(() -> verifyBatchStep(session,pkg,steps,i,results,row,expect,inspect,result,expires,verifyUntil),180);
         } else {
             results.put(row);
@@ -748,8 +826,8 @@ public final class PhoneAccess extends AccessibilityService {
             if (root==null || protectedWindow(root) || !pkg.equals(foreground(root)) || hasSensitiveFocus(root)) {
                 results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; foreground changed"); return;
             }
-            List<AccessibilityNodeInfo> nodes=exactNodes(root,expect,"wait");
-            try { verified=!nodes.isEmpty(); } finally { recycleNodes(nodes); }
+            ExactSearch search=exactNodes(root,expect,"wait",Math.min(until,expires-1200));
+            try { verified=!search.nodes.isEmpty(); } finally { recycleNodes(search.nodes); }
         } catch (RuntimeException failure) {
             results.put(row); finishBatch(session,pkg,results,false,result,false,"Action dispatched; verification failed"); return;
         } finally { if (root!=null) root.recycle(); }

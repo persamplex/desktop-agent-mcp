@@ -30,3 +30,7 @@ Deeper time-bounded accessibility scans for Chrome, compact trees that omit off-
 ## Android 0.5.0
 
 Event-driven command wake-up when paired with the updated hub, with automatic fallback to the previous heartbeat protocol. The new `android_batch` accepts up to five exact-label steps on the observed app, optionally checks an expected label, stops on ambiguity or failure, and never retries a dispatched click. `android_snapshot` supports a short-lived, event-invalidated cache and optional `since_revision` subtree replacements. If the baseline is unavailable, the window changes, or the tree is truncated, it returns a complete fresh tree instead. No extra permissions, root, or Chrome debugging are required.
+
+## Android 0.5.1
+
+Batch lookup now traverses Chrome's live accessibility tree directly rather than relying on Android's text-search API for virtual web nodes. Exact matching also considers accessible descriptions and editable hints, with Persian and bidirectional text normalization. Read-only waits stop at the first match; mutations require a unique match within a completed bounded scan, a freshly validated target, and the same foreground window. Ambiguity or a truncated uniqueness scan stops the batch without dispatching the click. The result identifies the native or tree resolver. Compatible with the existing 0.5 hub; no additional permissions or screenshots required.
