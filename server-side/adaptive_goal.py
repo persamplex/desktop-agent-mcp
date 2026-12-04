@@ -1,6 +1,7 @@
 """Bounded goal execution. Only explicit navigation goals; no message sends or private parameter history."""
 import asyncio,re,time,unicodedata
 import app_map_planner as maps
+import adaptive_feedback
 from task_preflight import REPLAY_PACKAGES
 
 TELEGRAM="org.telegram.messenger"
@@ -27,8 +28,7 @@ def report(result):
     d=result.get("inspection",result).get("data",{})
     return d.get("page_report",d)
 def choose_variant(rows):
-    scores={v:(2+rows.get(v,{}).get("good",0))/(4+rows.get(v,{}).get("good",0)+rows.get(v,{}).get("bad",0)) for v in VARIANTS}
-    return max(VARIANTS,key=lambda v:(scores[v],v=="reflex"))
+    return adaptive_feedback.choose(rows,VARIANTS)
 
 class Runner:
     def __init__(self,call,agent,package,budget=22):

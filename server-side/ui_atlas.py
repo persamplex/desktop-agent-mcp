@@ -1,8 +1,10 @@
 """Opt-in structural app memory. No screen text history or notifications."""
 import json,re,time,difflib,hashlib,unicodedata
+import adaptive_feedback
 LABELS=set("""new|past|comments|ask|show|jobs|submit|back|close|cancel|search|search for country or city|settings|menu|more options|customize and control google chrome|new tab|open the home page|clear|delete|equals|plus|minus|multiply|divide|percent|calculator|converter|finance|world clock|alarm|stopwatch|timer|add clock|reset|start|pause|resume|stop|next|previous|home|refresh|reload|edit|done|ok|save|select|filter|sort|view|list|grid|editable field|جستجو|جست‌وجو|بازگشت|بستن|لغو|تنظیمات|منو|تایمر|شروع|توقف|ساعت|ماشین حساب""".split("|"))|set("0123456789")
 STATES={"focused","selected","editable","clickable","scrollable","checked","unchecked","disabled"}
 def init(c):
+    adaptive_feedback.init(c)
     c.execute("CREATE TABLE IF NOT EXISTS atlas_consent(agent TEXT PRIMARY KEY,task TEXT,stream TEXT,package TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS learning.atlas_states(agent TEXT,package TEXT,id TEXT,shape TEXT,seen INTEGER,stamp REAL,PRIMARY KEY(agent,package,id))")
     c.execute("CREATE TABLE IF NOT EXISTS learning.atlas_edges(agent TEXT,package TEXT,src TEXT,dst TEXT,label TEXT,path TEXT,seen INTEGER,stamp REAL,PRIMARY KEY(agent,package,src,dst,label,path))")
@@ -98,9 +100,9 @@ def scores(c,agent,package):
 
 def clear(c,agent,package=""):
     if package:
-        for table in ("learning.atlas_states","learning.atlas_edges","atlas_consent","learning.atlas_scores","learning.skills","learning.demo_edges","learning.adaptive_routes"):c.execute("DELETE FROM "+table+" WHERE agent=? AND package=?",(agent,package))
+        for table in ("learning.atlas_states","learning.atlas_edges","atlas_consent","learning.atlas_scores","learning.skills","learning.demo_edges","learning.adaptive_routes","learning.execution_feedback"):c.execute("DELETE FROM "+table+" WHERE agent=? AND package=?",(agent,package))
     else:
-        for table in ("learning.atlas_states","learning.atlas_edges","atlas_consent","learning.atlas_scores","learning.skills","learning.demo_edges","learning.adaptive_routes"):c.execute("DELETE FROM "+table+" WHERE agent=?",(agent,))
+        for table in ("learning.atlas_states","learning.atlas_edges","atlas_consent","learning.atlas_scores","learning.skills","learning.demo_edges","learning.adaptive_routes","learning.execution_feedback"):c.execute("DELETE FROM "+table+" WHERE agent=?",(agent,))
 def norm(s):
     return " ".join(unicodedata.normalize("NFKC",s).casefold().replace("ي","ی").replace("ك","ک").replace("\u200c"," ").split())
 ALIASES={"جستجو":"search","جست وجو":"search","بازگشت":"back","تنظیمات":"settings","بستن":"close","ساعت جهانی":"world clock","کرنومتر":"stopwatch","تایمر":"timer","پاک کردن":"clear","جمع":"plus","مساوی":"equals","منو":"menu","شروع":"start","توقف":"stop"}
