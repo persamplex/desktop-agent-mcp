@@ -2,6 +2,7 @@
 import heapq, math
 MAX_EXPANSIONS=4096
 MAX_STEPS=8
+MAX_ENQUEUED=8192
 def simulate(rows,src,dst,limit=3):
     # Uniform-cost search (A* with admissible h=0). State includes the visited
     # marker set so different simple paths are not incorrectly pruned.
@@ -9,7 +10,7 @@ def simulate(rows,src,dst,limit=3):
     for e in rows:graph.setdefault(e["source"],[]).append(e)
     for es in graph.values():es.sort(key=lambda e:e["skill_id"])
     queue=[(0.0,0,0,src,[],frozenset([src]),0.,1.)]
-    serial=0;expanded=0;routes=[];seen_recipes=set()
+    serial=0;expanded=0;routes=[];seen_recipes=set();budget_hit=False
     while queue and expanded<MAX_EXPANSIONS and len(routes)<limit:
         cost,n,_,node,path,visited,ms,confidence=heapq.heappop(queue);expanded+=1
         if node==dst and path:
@@ -31,7 +32,9 @@ def simulate(rows,src,dst,limit=3):
             # Additive risk cost, equivalent to penalizing the product of
             # edge confidence estimates. It is not a calibrated probability.
             c=duration+700*(-math.log(r))+(500 if edge.get("demonstration_only") else 0)
+            if serial>=MAX_ENQUEUED:
+                budget_hit=True;break
             serial+=1
             heapq.heappush(queue,(cost+c,steps,serial,target,path+[edge],visited|{target},ms+duration,confidence*r))
-    return {"alternatives":routes,"expanded_states":expanded,"search_limited":bool(queue and expanded>=MAX_EXPANSIONS),
+    return {"alternatives":routes,"expanded_states":expanded,"search_limited":bool(budget_hit or (queue and expanded>=MAX_EXPANSIONS)),
             "confidence_is_heuristic":True,"historical_only":True}

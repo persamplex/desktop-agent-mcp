@@ -396,8 +396,18 @@ public final class PhoneAccess extends AccessibilityService {
         if(teach.scope().isEmpty())return;
         if(liveBusy||liveAllowed()){teach.stop();return;}
         String pkg=String.valueOf(event.getPackageName());
-        if(!teach.accepts(pkg)){main.removeCallbacks(teachingProbe);return;}
         int type=event.getEventType();
+        if(!pkg.equals(teach.scope())){
+            // Ignore unrelated background accessibility events; only a
+            // confirmed foreground change ends the scoped demonstration.
+            if(type==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED||type==AccessibilityEvent.TYPE_WINDOWS_CHANGED){
+                AccessibilityNodeInfo root=observationRoot();
+                try{if(root!=null&&!teach.accepts(foreground(root)))main.removeCallbacks(teachingProbe);}
+                finally{if(root!=null)root.recycle();}
+            }
+            return;
+        }
+        if(!teach.accepts(pkg)){main.removeCallbacks(teachingProbe);return;}
         if(type==AccessibilityEvent.TYPE_VIEW_CLICKED){
             AccessibilityNodeInfo source=event.getSource();
             if(source!=null)try{
