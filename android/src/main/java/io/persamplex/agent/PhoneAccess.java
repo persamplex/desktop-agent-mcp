@@ -25,7 +25,20 @@ public final class PhoneAccess extends AccessibilityService {
             this.window=window; this.signature=signature; this.identity=identity; this.path=new ArrayList<>(path);
         }
     }
-    @Override protected void onServiceConnected() { current=this; }
+    private android.content.BroadcastReceiver mapScreenReceiver;
+    @Override protected void onServiceConnected() {
+        current=this;
+        if(mapScreenReceiver==null){
+            mapScreenReceiver=new android.content.BroadcastReceiver(){
+                @Override public void onReceive(android.content.Context c,Intent intent){
+                    main.removeCallbacks(mapProbe);AppMap.get(PhoneAccess.this).resetContext();AppMap.get(PhoneAccess.this).flush(true);
+                }
+            };
+            android.content.IntentFilter filter=new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF);
+            if(Build.VERSION.SDK_INT>=33)registerReceiver(mapScreenReceiver,filter,android.content.Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(mapScreenReceiver,filter);
+        }
+    }
     private long lastUiChange;
     private boolean strictReflex;
     private int activeReflexStep, activeReflexAttempts, activeReflexRecoveries;
@@ -317,7 +330,9 @@ public final class PhoneAccess extends AccessibilityService {
                 !target.identity.equals(stableIdentity(node)) || result.isDone() || SystemClock.elapsedRealtime()>=expires-300) {
                 result.complete(failure("LIVE_STALE","Foreground or permission changed before click"));return;
             }
+            mapBeforeClick(root,node,expires-500);
             boolean accepted=node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            if(!accepted)AppMap.get(this).resetContext();
             if (accepted && liveLearn) atlas.action(UiAtlas.safeLabel(streamLabel(node)),target.path);
             invalidateRefs();liveState("changing");
             JSONObject out=accepted?response("ok",true,"method","live_accessibility","action_accepted",true,"recovered_ref",recovered)
@@ -407,9 +422,7 @@ public final class PhoneAccess extends AccessibilityService {
             AccessibilityNodeInfo root=getRootInActiveWindow(),source=event.getSource();
             try{
                 if(root!=null&&source!=null&&pkg.equals(String.valueOf(root.getPackageName()))&&!protectedWindow(root)&&!hasSensitiveFocus(root)){
-                    try(AppMap.Frame frame=AppMap.capture(root,pkg,SystemClock.elapsedRealtime()+150)){
-                        map.action(frame,source);
-                    }
+                    map.manualClick(pkg,source);
                 }
             }finally{if(root!=null)root.recycle();if(source!=null)source.recycle();}
         }
@@ -419,6 +432,13 @@ public final class PhoneAccess extends AccessibilityService {
         if(main.hasCallbacks(mapProbe)&&pkg.equals(mapScheduledPackage)&&type!=AccessibilityEvent.TYPE_VIEW_CLICKED)return;
         main.removeCallbacks(mapProbe);mapScheduledPackage=pkg;
         main.postDelayed(mapProbe,Math.max(300,mapLastScan+1200-SystemClock.elapsedRealtime()));
+    }
+    private void mapBeforeClick(AccessibilityNodeInfo root,AccessibilityNodeInfo node,long deadline){
+        AppMap map=AppMap.get(this);String pkg=String.valueOf(root.getPackageName());
+        if(!map.eligible(pkg)||!mapScreenSafe()||protectedWindow(root)||hasSensitiveFocus(root)||SystemClock.elapsedRealtime()>=deadline)return;
+        try(AppMap.Frame frame=AppMap.capture(root,pkg,Math.min(deadline,SystemClock.elapsedRealtime()+100))){
+            if(!frame.id.isEmpty()){map.observe(frame);map.action(frame,node);}
+        }catch(RuntimeException ignored){map.resetContext();}
     }
     private void runMapStep(HubService session,JSONObject args,CompletableFuture<JSONObject> result,long expires){
         String pkg=args.optString("package_id"),from=args.optString("from"),action=args.optString("action"),to=args.optString("to");
@@ -501,6 +521,7 @@ public final class PhoneAccess extends AccessibilityService {
     private void clearService() {
         if (current==this) {
             AppMap.get(this).resetContext();AppMap.get(this).flush(true);main.removeCallbacks(mapProbe);
+            if(mapScreenReceiver!=null){try{unregisterReceiver(mapScreenReceiver);}catch(RuntimeException ignored){}mapScreenReceiver=null;}
             stopLive();atlas.clear();current=null;
             HubService hub=HubService.current;
             if (hub!=null) hub.setControl(false);
@@ -1068,6 +1089,7 @@ public final class PhoneAccess extends AccessibilityService {
             String sig=signature(node),windowId=window(root);
             long before=uiRevision;
             boolean nativeSupported=(node.getActions() & AccessibilityNodeInfo.ACTION_CLICK)!=0;
+            if(nativeSupported)mapBeforeClick(root,node,deadline-100);
             if (nativeSupported && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 invalidateRefs();
                 finishAction(session,args,response("ok",true,"action",response("ok",true),"method","accessibility","recovered_ref",wasRecovered),pkg,result,expires);
@@ -1707,7 +1729,9 @@ public final class PhoneAccess extends AccessibilityService {
                             if(op.equals("type") && expect.equals(step.optString("text"))) {
                                 clearTypeTarget();activeTypeTarget=AccessibilityNodeInfo.obtain(node);
                             }
+                            if(op.equals("click"))mapBeforeClick(root,node,expires-1300);
                             accepted=op.equals("click")?node.performAction(AccessibilityNodeInfo.ACTION_CLICK):setText(node,step.optString("text"));
+                            if(op.equals("click")&&!accepted)AppMap.get(this).resetContext();
                         }
                         invalidateRefs();
                     } else if (!fresh) { recoverable=true; }
@@ -1781,7 +1805,7 @@ public final class PhoneAccess extends AccessibilityService {
         try { row.optJSONObject("timing").put("verify_ms",SystemClock.elapsedRealtime()-dispatched); } catch (JSONException ignored) {}
         if (verified) {
             try { row.put("verified",true);row.put("transition_verified","absent".equals(activeTransitionBefore)); } catch (JSONException ignored) {}
-            if("click".equals(row.optString("op")))attachLearn(row,activeLearnKey,"absent".equals(activeLearnBefore)?"verified":"postcondition_seen");
+            if("click".equals(row.optString("op"))){attachLearn(row,activeLearnKey,"absent".equals(activeLearnBefore)?"verified":"postcondition_seen");if(SystemClock.elapsedRealtime()<expires-1500)scanAppMap(true);}
             results.put(row);
             runBatchStep(session,pkg,steps,i+1,results,inspect,result,expires);
         } else if (SystemClock.elapsedRealtime()<until) {
