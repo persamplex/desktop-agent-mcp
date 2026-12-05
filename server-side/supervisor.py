@@ -591,6 +591,7 @@ class AndroidBrowsePage(BaseModel):
     expected_text: str=""
     scrolls: int=0
     allow_partial: bool=False
+    verification_scope: Literal["exact","site"]="exact"
 
 def valid_browser_page(page):
     from urllib.parse import urlsplit
@@ -600,7 +601,8 @@ def valid_browser_page(page):
             and not p.username and not p.password and not p.fragment
             and p.port in (None,443) and not any(ord(c)<=32 for c in page.url)
             and 0<=page.scrolls<=3 and len(page.expected_text)<=150
-            and (not page.allow_partial or bool(page.expected_text.strip())))
+            and (not page.allow_partial or bool(page.expected_text.strip()))
+            and (page.verification_scope=="exact" or (adaptive_planner.root_url(page.url) and page.scrolls==0 and not page.allow_partial)))
     except ValueError:
         return False
 
@@ -627,13 +629,15 @@ async def _feedback_consent(agent,package,device):
 
 @mcp.tool()
 async def android_browse(agent:str,pages:list[AndroidBrowsePage],auto_task:bool=True)->dict:
-    """Reflex V11 (Android 0.15): one on-device read-only mission for 1–3 explicitly authorized HTTPS URLs, optional expected visible text and 0–3 scrolls per page (4 total). Automatically switches from fast to deep WebView observation. For explicitly public pages, allow_partial=true plus expected_text permits bounded marker-matched observation if the address is hidden, flagged url_verified=false and ok=false; no scroll on unverified origin. Never accepts a conflicting address, follows unrequested links, or calls an auxiliary model/API. Reports local strategy switches, diagnostic block and times. Ten-second server deadline. With auto_task=true owns and closes a fresh task; otherwise requires existing task. Older clients retain strict URL reading."""
+    """Reflex V11 (Android 0.15): one on-device read-only mission for 1–3 explicitly authorized HTTPS URLs, optional expected visible text and 0–3 scrolls per page (4 total). Automatically switches from fast to deep WebView observation. For explicitly public pages, allow_partial=true plus expected_text permits bounded marker-matched observation if the address is hidden, flagged url_verified=false and ok=false; no scroll on unverified origin. verification_scope=site explicitly permits a stable same-origin landing for a root URL with zero scrolls; exact remains the default. Site landing reports site_verified separately from url_verified and returns no redirected page text or links. Never accepts another origin, follows unrequested links, or calls an auxiliary model/API. Reports local strategy switches, diagnostic block and times. Ten-second server deadline. With auto_task=true owns and closes a fresh task; otherwise requires existing task. Older clients retain strict URL reading."""
     if not 1<=len(pages)<=3 or any(not valid_browser_page(p) for p in pages) or sum(p.scrolls for p in pages)>4:
         return {"ok":False,"error_code":"INVALID_ARGUMENT","error":"Use 1–3 valid HTTPS URLs and at most four total scrolls"}
     device,error=android_device(agent)
     if error is not None: return error
     if not device["info"].get("android_browse_v6"):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.10 for local browser missions"}
+    if any(p.verification_scope=="site" for p in pages) and not device["info"].get("android_browser_scope_v17"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.19.1 for site landing verification"}
     if any(p.allow_partial for p in pages) and not device["info"].get("android_decision_v12"):
         return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Partial browser observation requires Android 0.15"}
     tid=None
@@ -896,16 +900,22 @@ async def android_task_prepare(agent:str,package_id:str,start_state:str="",goal_
         raise
 
 @mcp.tool()
-async def android_adaptive_run(agent:str,package_id:str,goal:Literal["open_chat","open_url","structural_state","navigate_label","verified_skill"],value:str="",goal_state:str="",start_marker:str="",goal_marker:str="",start_selected:bool=False,goal_selected:bool=False,resume:bool=False,expected_text:str="")->dict:
-    """One bounded, explicitly authorized Android navigation goal. Select a supported strategy using shared historical evidence, verify fresh context, and report needs_agent on uncertainty. open_chat takes a literal Telegram contact; open_url takes an exact HTTPS URL and optional visible marker (navigation only); navigate_label takes a unique learned stable control label in supported map apps, optionally selected; structural_state takes an observed state ID; verified_skill composes approved recipes. resume=true inspects the current context instead of reopening it. Browser observation checks exact visible address and marker, never aliases a conflicting host. No private parameters stored or automatic replay of uncertain inputs. Task closes automatically."""
+async def android_adaptive_run(agent:str,package_id:str,goal:Literal["open_chat","open_url","structural_state","navigate_label","verified_skill"],value:str="",goal_state:str="",start_marker:str="",goal_marker:str="",start_selected:bool=False,goal_selected:bool=False,resume:bool=False,expected_text:str="",verification_scope:Literal["auto","exact","site"]="auto")->dict:
+    """One bounded, explicitly authorized Android navigation goal. Select a supported strategy using shared historical evidence, verify fresh context, and report needs_agent on uncertainty. open_chat takes a literal Telegram contact; open_url takes an exact HTTPS URL and optional visible marker (navigation only); navigate_label takes a unique learned stable control label in supported map apps, optionally selected; structural_state takes an observed state ID; verified_skill composes approved recipes. resume=true inspects the current context instead of reopening it. Browser verification_scope=auto selects site landing for a bare HTTPS root on capable clients, exact for paths or query strings; explicit site scope only accepts a root URL and zero scrolling. Site landing verifies origin, not exact URL; never aliases a conflicting host. No private parameters stored or automatic replay of uncertain inputs. Task closes automatically."""
     if not _map_pkg(package_id):return {"ok":False,"needs_agent":True,"reason":"INVALID_PACKAGE"}
     if goal=="open_chat" and (package_id!=adaptive_goal.TELEGRAM or not adaptive_goal.valid_target(value)):return {"ok":False,"needs_agent":True,"reason":"INVALID_CHAT_GOAL"}
     if goal=="open_url" and (package_id!="com.android.chrome" or not adaptive_planner.url_key(value) or len(expected_text)>150):return {"ok":False,"needs_agent":True,"reason":"INVALID_URL_GOAL"}
+    if goal=="open_url" and verification_scope=="site" and not adaptive_planner.root_url(value):return {"ok":False,"needs_agent":True,"reason":"INVALID_SITE_SCOPE"}
     if goal=="structural_state" and (not _map_id(goal_state) or value):return {"ok":False,"needs_agent":True,"reason":"INVALID_STATE_GOAL"}
     if goal=="navigate_label" and (package_id not in task_preflight.REPLAY_PACKAGES or not 1<=len(goal_marker.strip())<=100 or value):return {"ok":False,"needs_agent":True,"reason":"INVALID_LABEL_GOAL"}
     if goal=="verified_skill" and (package_id not in ui_skills.SAFE or not 1<=len(start_marker)<=100 or not 1<=len(goal_marker)<=100 or len(value)>150):return {"ok":False,"needs_agent":True,"reason":"INVALID_SKILL_GOAL"}
     device,error=live_device(agent)
     if error is not None:return {**error,"needs_agent":True}
+    scope="exact"
+    if goal=="open_url":
+        capable=bool(device.get("info",{}).get("android_browser_scope_v17"))
+        if verification_scope=="site" and not capable:return {"ok":False,"needs_agent":True,"error_code":"CLIENT_UPGRADE_REQUIRED","reason":"SITE_SCOPE_UNAVAILABLE"}
+        if capable and (verification_scope=="site" or (verification_scope=="auto" and adaptive_planner.root_url(value))):scope="site"
     opened=await agent_task_start(agent,"Running adaptive navigation")
     if not opened.get("ok"):return {**opened,"needs_agent":True}
     tid=opened["task_id"];result={"ok":False,"needs_agent":True};started=time.monotonic()
@@ -931,7 +941,7 @@ async def android_adaptive_run(agent:str,package_id:str,goal:Literal["open_chat"
         if goal=="open_chat":
             result=await runner.chat(memory,value,preferred,resume)
         elif goal=="open_url":
-            result=await adaptive_planner.browser(runner,value,expected_text,preferred if expected_text.strip() else "strict_browser",resume)
+            result=await adaptive_planner.browser(runner,value,expected_text,preferred if expected_text.strip() else "strict_browser",resume,scope)
         elif goal=="structural_state":
             runner.variant=preferred
             result=await runner.structural(memory,goal_state,resume)

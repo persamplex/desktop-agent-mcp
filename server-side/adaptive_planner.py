@@ -42,6 +42,10 @@ def url_key(value,displayed=False):
         return (p.hostname.lower(),p.path or "/",p.query)
     except ValueError:return None
 
+def root_url(value):
+    k=url_key(value)
+    return bool(k and k[1:]==("/", "") and "?" not in value)
+
 def exact_address(found,url):
     if not found.get("ok") or found.get("foreground")!="com.android.chrome" or found.get("scan_truncated") or found.get("limit_reached"):return False
     nodes=[n for n in found.get("elements",[]) if n.get("resource_id")=="com.android.chrome:id/url_bar" and "focused" not in n.get("states",[]) and n.get("role")=="android.widget.EditText"]
@@ -67,7 +71,7 @@ async def observe_browser(r,url,marker):
     verified=bool(exact_address(last,url) and last.get("window_id")==window)
     return {"displayed_address_verified":verified,"content_marker_seen":bool(verified and seen)}
 
-async def browser(r,url,marker,preferred,resume=False):
+async def browser(r,url,marker,preferred,resume=False,scope="exact"):
     r.variant=preferred
     if resume or preferred=="observe_first":
         observed=await observe_browser(r,url,marker)
@@ -77,16 +81,19 @@ async def browser(r,url,marker,preferred,resume=False):
                              verification_scope="visible_address_and_marker")
         if resume:
             return r.outcome(False,"BROWSER_OBSERVATION_UNVERIFIED",**observed,navigation_dispatched=False)
-    local=await r.invoke("android_browse",pages=[{"url":url,"expected_text":marker,"scrolls":0,"allow_partial":False}],auto_task=False)
+    local=await r.invoke("android_browse",pages=[{"url":url,"expected_text":marker,"scrolls":0,"allow_partial":False,"verification_scope":scope}],auto_task=False)
     pages=local.get("pages",[])
-    if local.get("ok") and len(pages)==1 and pages[0].get("url_verified") and pages[0].get("visible_content_verified"):
+    page=pages[0] if len(pages)==1 else {}
+    exact=page.get("url_verified") is True
+    landing=scope=="site" and root_url(url) and page.get("site_verified") is True and page.get("verification_scope")=="site" and page.get("url_evidence")=="same_origin_landing"
+    if local.get("ok") and (exact or landing) and page.get("visible_content_verified") is True:
         r.variant_ok=True
         page=pages[0]
         local_learning={}
         if type(page.get("web_map_learned_views")) is int and 0<=page["web_map_learned_views"]<=4:
             local_learning={"web_map":{"learned_views":page["web_map_learned_views"],"preferred_deep":page.get("web_map_preferred_deep") is True}}
-        return r.outcome(True,"BROWSER_VERIFIED",url_verified=True,content_verified=True,navigation_dispatched=True,
-                         verification_scope="local_browser",**local_learning)
+        return r.outcome(True,"BROWSER_VERIFIED" if exact else "SITE_LANDING_VERIFIED",url_verified=exact,site_verified=True,content_verified=True,navigation_dispatched=True,
+                         redirected_within_site=not exact,verification_scope="local_browser" if exact else "same_origin_landing",**local_learning)
     r.variant_ok=False
     block=local.get("partial_page",{}).get("last_block")
     if block in feedback.BLOCKS:

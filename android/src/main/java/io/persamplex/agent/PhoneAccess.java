@@ -1952,7 +1952,10 @@ public final class PhoneAccess extends AccessibilityService {
         boolean verifiedUrl,contentVerified;
         String decision="initial",lastBlock="waiting_for_page",urlEvidence="none";
         int fallbacks;
-        boolean partialAllowed,learnedDeep;
+        boolean partialAllowed,learnedDeep,verifiedSite;
+        String verificationScope="exact";
+        java.net.URI landingCandidate=null;
+        String landingWindow="";long landingSince=0;
         String learnedShape="";
         int learnedViews;
         final JSONArray decisions=new JSONArray();
@@ -1985,7 +1988,8 @@ public final class PhoneAccess extends AccessibilityService {
                 JSONObject plan=plans.optJSONObject(i);
                 if (plan==null || webUri(plan.optString("url"),false)==null ||
                     plan.optString("expected_text").length()>150 ||
-                    plan.optInt("scrolls",0)<0 || plan.optInt("scrolls",0)>3) {
+                    plan.optInt("scrolls",0)<0 || plan.optInt("scrolls",0)>3 ||
+                    !BrowserUrlPolicy.validScope(plan.optString("verification_scope","exact"),webUri(plan.optString("url"),false),plan.optInt("scrolls",0),plan.optBoolean("allow_partial",false))) {
                     finish(false,"Invalid HTTPS page or scroll count"); return;
                 }
                 totalScrolls+=plan.optInt("scrolls",0);
@@ -2007,6 +2011,8 @@ public final class PhoneAccess extends AccessibilityService {
             attempts=0;scrolls=0;scanned=0;truncated=false;verifiedUrl=false;contentVerified=false;
             decision="initial";lastBlock="waiting_for_page";urlEvidence="none";fallbacks=0;
             partialAllowed=currentPage.optBoolean("allow_partial",false);
+            verificationScope=currentPage.optString("verification_scope","exact");verifiedSite=false;
+            landingCandidate=null;landingWindow="";landingSince=0;
             learnedDeep=WebMap.get(PhoneAccess.this).preferDeep(target);learnedShape="";learnedViews=0;
             verifiedWindow="";documentName="";collectedText.clear();collectedLinks.clear();
             try {
@@ -2044,7 +2050,19 @@ public final class PhoneAccess extends AccessibilityService {
                 }
                 if (protectedWindow(root) || hasSensitiveFocus(root)) { finish(false,"Protected input or window");return; }
                 String address=chromeAddress(root);
-                boolean matches=sameWebUrl(target,webUri(address,true));
+                java.net.URI actual=BrowserUrlPolicy.parse(address,true);
+                String evidence=BrowserUrlPolicy.evidence(target,actual,verificationScope);
+                boolean exact="exact_visible_address".equals(evidence);
+                boolean matches=!evidence.isEmpty();
+                // A site landing is distinct from an exact page. Require two
+                // observations of the same destination in the same window.
+                if(matches&&!exact){
+                    long now=SystemClock.elapsedRealtime();String w=window(root);
+                    if(!BrowserUrlPolicy.exact(landingCandidate,actual)||!landingWindow.equals(w)){
+                        landingCandidate=actual;landingWindow=w;landingSince=now;
+                    }
+                    if(now-landingSince<250){lastBlock="waiting_for_stable_landing";retryRead();return;}
+                }else{landingCandidate=null;landingWindow="";landingSince=0;}
                 // No navigation or scroll from an unverified origin. A
                 // caller may explicitly permit marker-only partial results
                 // when the toolbar is hidden. Never return arbitrary text
@@ -2074,9 +2092,12 @@ public final class PhoneAccess extends AccessibilityService {
                     return;
                 }
                 if (!permitted() || !sameForeground(root)) { finish(false,"Foreground changed during observation");return; }
+                if (!afterScroll && matches && !BrowserUrlPolicy.exact(actual,BrowserUrlPolicy.parse(chromeAddress(root),true))) {
+                    lastBlock="address_changed_during_read";retryRead();return;
+                }
                 if (!afterScroll) {
-                    verifiedUrl=matches;contentVerified=true;verifiedWindow=window(root);documentName=doc;
-                    urlEvidence=matches?"exact_visible_address":"marker_only";
+                    verifiedUrl=exact;verifiedSite=matches;contentVerified=true;verifiedWindow=window(root);documentName=doc;
+                    urlEvidence=matches?evidence:"marker_only";
                 }
                 int previous=collectedText.size();
                 for (String line:slice.text) if (collectedText.size()<160) collectedText.add(line);
@@ -2092,7 +2113,7 @@ public final class PhoneAccess extends AccessibilityService {
                 }
                 // Learn only the current explicitly requested and verified origin.
                 // No editable values, private strings or historical click authority.
-                if(matches && verifiedUrl && !slice.sensitiveBranch && !slice.truncated && permitted() && sameForeground(root)) {
+                if(matches && verifiedSite && !slice.sensitiveBranch && !slice.truncated && permitted() && sameForeground(root)) {
                     String prior=afterScroll?learnedShape:"";
                     learnedShape=WebMap.get(PhoneAccess.this).observe(target,slice.navigation,deep,SystemClock.elapsedRealtime()-pageStart,prior);
                     if(!learnedShape.isEmpty())learnedViews++;
@@ -2107,10 +2128,10 @@ public final class PhoneAccess extends AccessibilityService {
         }
         JSONObject pageResult(boolean ok,String reason) {
             return response("ok",ok,"requested_url",currentPage.optString("url"),
-                "url_verified",verifiedUrl,"visible_content_verified",contentVerified,
+                "url_verified",verifiedUrl,"site_verified",verifiedSite,"verification_scope",verificationScope,"redirected_within_site",verifiedSite&&!verifiedUrl,"visible_content_verified",contentVerified,
                 "expected_text_required",!expected.isEmpty(),"scrolls_completed",scrolls,
-                "scrolls_requested",requestedScrolls,"text",new JSONArray(collectedText),
-                "link_labels",new JSONArray(collectedLinks),"scan_truncated",truncated,
+                "scrolls_requested",requestedScrolls,"text",verifiedSite&&!verifiedUrl?new JSONArray():new JSONArray(collectedText),
+                "link_labels",verifiedSite&&!verifiedUrl?new JSONArray():new JSONArray(collectedLinks),"scan_truncated",truncated,
                 "nodes_scanned",scanned,"attempts",attempts,"strategy",decision,"fallbacks",fallbacks,
                 "url_evidence",urlEvidence,"last_block",lastBlock,
                 "web_map_learned_views",AppMap.get(PhoneAccess.this).sharing()?learnedViews:0,
