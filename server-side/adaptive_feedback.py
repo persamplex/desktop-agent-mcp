@@ -2,7 +2,7 @@
 import time
 
 KINDS={"chat","browser","map","skill","reflex","desktop"}
-STRATEGIES={"reflex","fresh_ref","strict_browser","guarded_map","verified_recipe","guarded_chain","native"}
+STRATEGIES={"reflex","fresh_ref","strict_browser","observe_first","guarded_map","verified_recipe","guarded_chain","native"}
 BLOCKS={"address_mismatch","address_not_visible","expected_marker_missing","no_visible_text","web_root_not_visible"}
 
 def classify(result):
@@ -16,7 +16,7 @@ def classify(result):
         return "uncertain"
     if any(row.get("action_accepted") and not row.get("verified") for row in result.get("results",[]) if isinstance(row,dict)):
         return "uncertain"
-    if result.get("reason") in {"MAP_UNAVAILABLE","CHAT_AMBIGUOUS","CHAT_NOT_FOUND","NO_VERIFIED_ROUTE","CURRENT_STATE_UNKNOWN","STRUCTURAL_REPLAY_UNAVAILABLE","SEARCH_NOT_LEARNED","SEARCH_CONTEXT_UNKNOWN","SEARCH_AMBIGUOUS_OR_MISSING"}:
+    if result.get("reason") in {"MAP_UNAVAILABLE","CHAT_AMBIGUOUS","CHAT_NOT_FOUND","NO_VERIFIED_ROUTE","CURRENT_STATE_UNKNOWN","STRUCTURAL_REPLAY_UNAVAILABLE","SEARCH_NOT_LEARNED","SEARCH_CONTEXT_UNKNOWN","SEARCH_AMBIGUOUS_OR_MISSING","GOAL_LABEL_AMBIGUOUS_OR_MISSING"}:
         return "blocked"
     return "failed"
 

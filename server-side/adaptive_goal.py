@@ -124,15 +124,17 @@ class Runner:
         if page.get("ok") and report(page).get("app")==self.package and chat_header(report(page).get("actionable",[]),target):
             return self.outcome(True,"CHAT_HEADER_VERIFIED")
         return self.outcome(False,"CHAT_HEADER_UNVERIFIED")
-    async def structural(self,memory,goal_state,resume=False):
+    async def structural(self,memory,goal_state,resume=False,current_state=None):
         if self.package not in REPLAY_PACKAGES or not memory.get("ok") or not maps.valid_id(goal_state):
             return self.outcome(False,"STRUCTURAL_REPLAY_UNAVAILABLE")
         if not resume:
             opened=await self.invoke("android_open_app",package_id=self.package)
             if not opened.get("ok"):return self.outcome(False,"OPEN_FAILED")
-        current=await self.invoke("android_app_map_current",package_id=self.package,auto_task=False)
-        if not current.get("ok"):return self.outcome(False,"CURRENT_STATE_UNKNOWN")
-        start=current.get("state_id")
+        if current_state is None:
+            current=await self.invoke("android_app_map_current",package_id=self.package,auto_task=False)
+            if not current.get("ok"):return self.outcome(False,"CURRENT_STATE_UNKNOWN")
+            current_state=current.get("state_id")
+        start=current_state
         if start==goal_state:return self.outcome(True,"ALREADY_AT_GOAL")
         plan=maps.plan(memory,start,goal_state,execution_only=True)
         if not plan.get("ok") or not plan.get("route"):return self.outcome(False,"NO_VERIFIED_ROUTE",current_state=start)
