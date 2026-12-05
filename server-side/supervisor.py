@@ -102,6 +102,7 @@ import app_map_planner
 import task_preflight
 import adaptive_goal
 import adaptive_feedback
+import adaptive_planner
 import base64
 
 ANDROID_BLOCKERS = {
@@ -879,11 +880,13 @@ async def android_task_prepare(agent:str,package_id:str,start_state:str="",goal_
         raise
 
 @mcp.tool()
-async def android_adaptive_run(agent:str,package_id:str,goal:Literal["open_chat","structural_state","verified_skill"],value:str="",goal_state:str="",start_marker:str="",goal_marker:str="",start_selected:bool=False,goal_selected:bool=False,resume:bool=False)->dict:
-    """One explicitly authorized Android navigation goal. Read the phone's approved structural memory, build a bounded route, run local Reflex when appropriate, and verify the result. open_chat currently supports Telegram's English search UI with an explicit contact name; no sending messages, storing names or reading message bodies in the returned result. structural_state supports known benign map replay apps; verified_skill uses existing verified recipes. On failure, return needs_agent, reason and stage timings; inspect fresh UI before continuing. resume=true uses the current foreground rather than opening the app again. Never repeat an uncertain mutation. No background execution. Task is closed automatically."""
+async def android_adaptive_run(agent:str,package_id:str,goal:Literal["open_chat","open_url","structural_state","navigate_label","verified_skill"],value:str="",goal_state:str="",start_marker:str="",goal_marker:str="",start_selected:bool=False,goal_selected:bool=False,resume:bool=False,expected_text:str="")->dict:
+    """One bounded, explicitly authorized Android navigation goal. Select a supported strategy using shared historical evidence, verify fresh context, and report needs_agent on uncertainty. open_chat takes a literal Telegram contact; open_url takes an exact HTTPS URL and optional visible marker (navigation only); navigate_label takes a unique learned stable control label in supported map apps, optionally selected; structural_state takes an observed state ID; verified_skill composes approved recipes. resume=true inspects the current context instead of reopening it. Browser observation checks exact visible address and marker, never aliases a conflicting host. No private parameters stored or automatic replay of uncertain inputs. Task closes automatically."""
     if not _map_pkg(package_id):return {"ok":False,"needs_agent":True,"reason":"INVALID_PACKAGE"}
     if goal=="open_chat" and (package_id!=adaptive_goal.TELEGRAM or not adaptive_goal.valid_target(value)):return {"ok":False,"needs_agent":True,"reason":"INVALID_CHAT_GOAL"}
+    if goal=="open_url" and (package_id!="com.android.chrome" or not adaptive_planner.url_key(value) or len(expected_text)>150):return {"ok":False,"needs_agent":True,"reason":"INVALID_URL_GOAL"}
     if goal=="structural_state" and (not _map_id(goal_state) or value):return {"ok":False,"needs_agent":True,"reason":"INVALID_STATE_GOAL"}
+    if goal=="navigate_label" and (package_id not in task_preflight.REPLAY_PACKAGES or not 1<=len(goal_marker.strip())<=100 or value):return {"ok":False,"needs_agent":True,"reason":"INVALID_LABEL_GOAL"}
     if goal=="verified_skill" and (package_id not in ui_skills.SAFE or not 1<=len(start_marker)<=100 or not 1<=len(goal_marker)<=100 or len(value)>150):return {"ok":False,"needs_agent":True,"reason":"INVALID_SKILL_GOAL"}
     device,error=live_device(agent)
     if error is not None:return {**error,"needs_agent":True}
@@ -895,41 +898,61 @@ async def android_adaptive_run(agent:str,package_id:str,goal:Literal["open_chat"
             a=kw.pop("agent");return await _app_map_call(a,"android_map_step",{**kw,"label":"Guarded adaptive route"},False)
         if name=="android_reflex_chain":
             kw["steps"]=[AndroidBatchStep.model_validate(s) for s in kw["steps"]]
+        if name=="android_browse":
+            kw["pages"]=[AndroidBrowsePage.model_validate(p) for p in kw["pages"]]
         return await globals()[name](**kw)
     runner=adaptive_goal.Runner(invoke,agent,package_id)
     memory={"ok":False}
+    kind={"open_chat":"chat","open_url":"browser","structural_state":"map","navigate_label":"map","verified_skill":"skill"}[goal]
     try:
         memory=await runner.invoke("android_app_map_read",package_id=package_id,auto_task=False)
+        history={}
+        if memory.get("ok"):
+            with _remote.db() as c:
+                history=adaptive_feedback.history(c,device["id"],package_id,kind)
+                if goal=="open_chat" and not history:history=adaptive_goal.stats(c,device["id"],package_id)
+        preferred=adaptive_planner.strategy(history,kind)
         if goal=="open_chat":
-            preferred="reflex"
-            if memory.get("ok"):
-                with _remote.db() as c:
-                    history=adaptive_feedback.history(c,device["id"],package_id,"chat") or adaptive_goal.stats(c,device["id"],package_id)
-                preferred=adaptive_goal.choose_variant(history)
             result=await runner.chat(memory,value,preferred,resume)
-            if memory.get("ok") and runner.variant_ok is not None:
-                with _remote.db() as c:result["learning_recorded"]=adaptive_goal.record(c,device["id"],package_id,runner.variant,runner.variant_ok)
+        elif goal=="open_url":
+            result=await adaptive_planner.browser(runner,value,expected_text,preferred if expected_text.strip() else "strict_browser",resume)
         elif goal=="structural_state":
+            runner.variant=preferred
             result=await runner.structural(memory,goal_state,resume)
+        elif goal=="navigate_label":
+            runner.variant=preferred
+            if not memory.get("ok"):
+                result=runner.outcome(False,"MAP_UNAVAILABLE")
+            else:
+                launched={"ok":True} if resume else await runner.invoke("android_open_app",package_id=package_id)
+                if not launched.get("ok"):
+                    result=runner.outcome(False,"OPEN_FAILED")
+                else:
+                    current=await runner.invoke("android_app_map_current",package_id=package_id,auto_task=False)
+                    start=current.get("state_id") if current.get("ok") else None
+                    target=adaptive_planner.target_state(memory,start,goal_marker,goal_selected)
+                    if not target:result=runner.outcome(False,"GOAL_LABEL_AMBIGUOUS_OR_MISSING")
+                    else:result=await runner.structural(memory,target,True,current_state=start)
         elif not memory.get("ok"):
             result=runner.outcome(False,"MAP_UNAVAILABLE")
         else:
-            if not resume:
-                launched=await runner.invoke("android_open_app",package_id=package_id)
-                if not launched.get("ok"):
-                    result=runner.outcome(False,"OPEN_FAILED");return result
-            run=await runner.invoke("android_skill_run",package_id=package_id,start=start_marker,goal=goal_marker,start_selected=start_selected,goal_selected=goal_selected,value=value,auto_task=False)
-            result=runner.outcome(bool(run.get("ok")),"SKILL_VERIFIED" if run.get("ok") else "SKILL_STOPPED",completed_steps=run.get("completed_steps",0),learning_recorded=bool(run.get("learned_skill_id")))
+            runner.variant=preferred
+            launched={"ok":True} if resume else await runner.invoke("android_open_app",package_id=package_id)
+            if not launched.get("ok"):
+                result=runner.outcome(False,"OPEN_FAILED")
+            else:
+                run=await runner.invoke("android_skill_run",package_id=package_id,start=start_marker,goal=goal_marker,start_selected=start_selected,goal_selected=goal_selected,value=value,auto_task=False)
+                result=runner.outcome(bool(run.get("ok")),"SKILL_VERIFIED" if run.get("ok") else "SKILL_STOPPED",completed_steps=run.get("completed_steps",0),skill_learning_recorded=bool(run.get("learned_skill_id")))
         result["memory_available"]=bool(memory.get("ok"))
         result["agent_calls"]=1
+        result["goal"]=goal
         return result
     except Exception:
         result=runner.outcome(False,"EXECUTION_INTERRUPTED")
         return result
     finally:
-        kind={"open_chat":"chat","structural_state":"map","verified_skill":"skill"}[goal]
-        strategy=runner.variant if goal=="open_chat" else ("guarded_map" if goal=="structural_state" else "verified_recipe")
-        _feedback_result(device["id"],package_id,kind,strategy,result,started,bool(strategy and memory.get("ok")))
+        _feedback_result(device["id"],package_id,kind,runner.variant,result,started,bool(runner.variant and memory.get("ok")))
+        result["learning_recorded"]=result["adaptive_feedback"].get("recorded",False)
         closed=await agent_task_end(agent,tid,"done" if result.get("ok") else "failed")
         result["task_closed"]=bool(closed.get("ok"))
         result["elapsed_ms"]=round((time.monotonic()-started)*1000)
