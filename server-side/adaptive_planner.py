@@ -81,8 +81,12 @@ async def browser(r,url,marker,preferred,resume=False):
     pages=local.get("pages",[])
     if local.get("ok") and len(pages)==1 and pages[0].get("url_verified") and pages[0].get("visible_content_verified"):
         r.variant_ok=True
+        page=pages[0]
+        local_learning={}
+        if type(page.get("web_map_learned_views")) is int and 0<=page["web_map_learned_views"]<=4:
+            local_learning={"web_map":{"learned_views":page["web_map_learned_views"],"preferred_deep":page.get("web_map_preferred_deep") is True}}
         return r.outcome(True,"BROWSER_VERIFIED",url_verified=True,content_verified=True,navigation_dispatched=True,
-                         verification_scope="local_browser")
+                         verification_scope="local_browser",**local_learning)
     r.variant_ok=False
     block=local.get("partial_page",{}).get("last_block")
     if block in feedback.BLOCKS:
