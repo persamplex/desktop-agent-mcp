@@ -43,6 +43,8 @@ jobs:
           java -cp /tmp/structural-policy-test io.persamplex.agent.StructuralPolicyTest
           javac -d /tmp/structural-policy-test android/src/main/java/io/persamplex/agent/WebMapPolicy.java android/tests/WebMapPolicyTest.java
           java -cp /tmp/structural-policy-test io.persamplex.agent.WebMapPolicyTest
+          javac -d /tmp/structural-policy-test android/src/main/java/io/persamplex/agent/BrowserUrlPolicy.java android/tests/BrowserUrlPolicyTest.java
+          java -cp /tmp/structural-policy-test io.persamplex.agent.BrowserUrlPolicyTest
       - name: Build and verify APK
         id: apk
         env:
