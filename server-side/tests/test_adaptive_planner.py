@@ -52,6 +52,12 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             raise AssertionError(name)
         r=await p.browser(Runner(call,"device","com.android.chrome"),URL,"Google","strict_browser")
         self.assertTrue(r["ok"]);self.assertFalse(r["variant_ok"])
+    async def test_browser_local_webmap_telemetry(self):
+        async def call(name,**kw):
+            self.assertEqual(name,"android_browse")
+            return {"ok":True,"pages":[{"url_verified":True,"visible_content_verified":True,"web_map_learned_views":1,"web_map_preferred_deep":True}]}
+        r=await p.browser(Runner(call,"device","com.android.chrome"),URL,"","strict_browser")
+        self.assertTrue(r["ok"]);self.assertEqual(r["web_map"],{"learned_views":1,"preferred_deep":True})
     def test_map_goal(self):
         x,y,n="a"*32,"b"*32,"c"*32
         m={"ok":True,"states":[{"id":x,"stable":True,"nodes":[{"id":n,"label":"calculator","clickable":True,"stable":True}]},{"id":y,"stable":True,"nodes":[{"id":"d"*32,"label":"converter","clickable":True,"stable":True,"selected":True}]}],"edges":[{"from":x,"to":y,"action":n,"observations":3,"verified":1,"confidence":.8}]}

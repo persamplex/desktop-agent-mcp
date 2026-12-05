@@ -20,7 +20,7 @@ def devices():
 
 ANDROID_TOOLS = (
     "android_status", "android_list_apps", "android_open_app", "android_screen_info",
-    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_skill_list", "android_skill_plan", "android_skill_run", "android_demo_import", "android_task_prepare", "android_adaptive_run", "android_execution_feedback", "android_app_map_list", "android_app_map_read", "android_app_map_current", "android_app_map_plan", "android_app_map_run", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
+    "android_snapshot", "android_page_report", "android_live_start", "android_live_read", "android_live_click", "android_live_stop", "android_live_suggest", "android_atlas_read", "android_atlas_clear", "android_skill_list", "android_skill_plan", "android_skill_run", "android_demo_import", "android_task_prepare", "android_adaptive_run", "android_execution_feedback", "android_app_map_list", "android_web_map_read", "android_app_map_read", "android_app_map_current", "android_app_map_plan", "android_app_map_run", "android_browse", "android_observe", "android_find_elements", "android_tap", "android_click_element", "android_type_text", "android_screenshot", "android_batch", "android_trace", "android_scroll", "android_execute_goal", "android_workflows", "android_reflex_chain",
 )
 
 def annotate_device(device):
@@ -408,6 +408,8 @@ def android_status(agent:str)->dict:
             available.remove("android_browse")
         if not info.get("android_teaching_v14"):
             available.remove("android_demo_import")
+        if not info.get("android_webmap_v16"):
+            available.remove("android_web_map_read")
         if not info.get("android_appmap_v15"):
             available=[t for t in available if not t.startswith("android_app_map_")]
         if not info.get("android_live_v7"):
@@ -798,6 +800,20 @@ def _map_id(s):
 async def android_app_map_list(agent:str,auto_task:bool=True)->dict:
     """List locally approved and learned structural app maps. Reads on-device historical memory, not live screens. Requires the phone's separate map-sharing toggle. No arbitrary screen text, coordinates or personal content."""
     return await _app_map_call(agent,"android_map_list",{"label":"Reading learned app catalog"},auto_task)
+
+@mcp.tool()
+async def android_web_map_read(agent:str,url:str,auto_task:bool=True)->dict:
+    """Read on-device structural WebMap hints for one explicitly user-authorized HTTPS site. No browser history, arbitrary page text, account details, paths, or form values returned. Requires Android 0.19 and local structural/adaptive learning and sharing. Historical hints only; no navigation or clicks."""
+    if not valid_browser_page(AndroidBrowsePage(url=url)):return {"ok":False,"error_code":"INVALID_URL"}
+    device,error=live_device(agent)
+    if error is not None:return error
+    if not device["info"].get("android_webmap_v16"):
+        return {"ok":False,"error_code":"CLIENT_UPGRADE_REQUIRED","error":"Install Android 0.19.0"}
+    # Send the origin only: the requested path/query is unnecessary for memory lookup.
+    from urllib.parse import urlsplit
+    p=urlsplit(url)
+    origin="https://"+p.hostname
+    return await _app_map_call(agent,"android_web_map_read",{"url":origin,"label":"Reading authorized site structure"},auto_task)
 
 @mcp.tool()
 async def android_app_map_read(agent:str,package_id:str,auto_task:bool=True)->dict:
