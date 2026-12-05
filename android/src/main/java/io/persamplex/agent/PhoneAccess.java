@@ -1884,6 +1884,7 @@ public final class PhoneAccess extends AccessibilityService {
         final LinkedHashSet<String> text=new LinkedHashSet<>();
         final LinkedHashSet<String> links=new LinkedHashSet<>();
         final LinkedHashSet<String> navigation=new LinkedHashSet<>();
+        final Map<String,Integer> roleCounts=new TreeMap<>();
         boolean truncated,expectedFound,errorPage,sensitiveBranch;
         int scanned;
     }
@@ -1899,7 +1900,11 @@ public final class PhoneAccess extends AccessibilityService {
             String name=cap(node.getText(),1000);
             if (name.isEmpty() && clickable(node)) name=cap(node.getContentDescription(),240);
             String norm=normalized(name);
-            if (clickable(node)) { String safe=WebMapPolicy.label(name);if(!safe.isEmpty())slice.navigation.add(safe); }
+            if (clickable(node)) {
+                String safe=WebMapPolicy.label(name);if(!safe.isEmpty())slice.navigation.add(safe);
+                String role=WebMapPolicy.role(node.getClassName(),true,node.isEditable(),false);
+                if(!role.isEmpty())slice.roleCounts.put(role,Math.min(3,slice.roleCounts.getOrDefault(role,0)+1));
+            }
             if (!expected.isEmpty() && norm.contains(expected)) slice.expectedFound=true;
             if (norm.contains("err_connection_") || norm.contains("err_name_not_resolved") ||
                 norm.equals("this site can’t be reached") || norm.equals("this site can't be reached") ||
@@ -1958,6 +1963,7 @@ public final class PhoneAccess extends AccessibilityService {
         String landingWindow="";long landingSince=0;
         String learnedShape="";
         int learnedViews;
+        String learningStatus="not_observed";
         final JSONArray decisions=new JSONArray();
         final LinkedHashSet<String> collectedText=new LinkedHashSet<>(),collectedLinks=new LinkedHashSet<>();
         boolean truncated;
@@ -2013,7 +2019,7 @@ public final class PhoneAccess extends AccessibilityService {
             partialAllowed=currentPage.optBoolean("allow_partial",false);
             verificationScope=currentPage.optString("verification_scope","exact");verifiedSite=false;
             landingCandidate=null;landingWindow="";landingSince=0;
-            learnedDeep=WebMap.get(PhoneAccess.this).preferDeep(target);learnedShape="";learnedViews=0;
+            learnedDeep=WebMap.get(PhoneAccess.this).preferDeep(target);learnedShape="";learnedViews=0;learningStatus="not_observed";
             verifiedWindow="";documentName="";collectedText.clear();collectedLinks.clear();
             try {
                 Intent intent=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(target.toASCIIString()))
@@ -2114,10 +2120,17 @@ public final class PhoneAccess extends AccessibilityService {
                 // Learn only the current explicitly requested and verified origin.
                 // No editable values, private strings or historical click authority.
                 if(matches && verifiedSite && !slice.sensitiveBranch && !slice.truncated && permitted() && sameForeground(root)) {
-                    String prior=afterScroll?learnedShape:"";
-                    learnedShape=WebMap.get(PhoneAccess.this).observe(target,slice.navigation,deep,SystemClock.elapsedRealtime()-pageStart,prior);
-                    if(!learnedShape.isEmpty())learnedViews++;
-                } else learnedShape="";
+                    if(!AppMap.get(PhoneAccess.this).enabled()||!AdaptiveStats.get(PhoneAccess.this).enabled())learningStatus="learning_disabled";
+                    else if(slice.navigation.isEmpty()&&slice.roleCounts.isEmpty())learningStatus="no_eligible_controls";
+                    else {
+                        String prior=afterScroll?learnedShape:"";
+                        learnedShape=WebMap.get(PhoneAccess.this).observe(target,slice.navigation,slice.roleCounts,deep,SystemClock.elapsedRealtime()-pageStart,prior);
+                        if(!learnedShape.isEmpty()){learnedViews++;learningStatus="recorded";}else learningStatus="not_recorded";
+                    }
+                } else {
+                    learnedShape="";
+                    learningStatus=slice.sensitiveBranch?"protected_branch":slice.truncated?"incomplete_scan":"unverified_context";
+                }
                 if (scrolls>=requestedScrolls) {
                     completed.put(pageResult(true,""));currentPage=null;index++;
                     main.post(this::nextPage);return;
@@ -2136,6 +2149,7 @@ public final class PhoneAccess extends AccessibilityService {
                 "url_evidence",urlEvidence,"last_block",lastBlock,
                 "web_map_learned_views",AppMap.get(PhoneAccess.this).sharing()?learnedViews:0,
                 "web_map_preferred_deep",AppMap.get(PhoneAccess.this).sharing()&&learnedDeep,
+                "web_map_learning_status",AppMap.get(PhoneAccess.this).sharing()?learningStatus:"sharing_disabled",
                 "elapsed_ms",SystemClock.elapsedRealtime()-pageStart,"error",reason);
         }
         boolean safeScroll(AccessibilityNodeInfo root,AccessibilityNodeInfo web) {

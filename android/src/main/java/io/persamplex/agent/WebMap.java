@@ -64,16 +64,18 @@ final class WebMap {
     }
     /** One verified viewport observation, optionally following a verified
      * scroll. Only prefiltered navigation vocabulary is persisted. */
-    synchronized String observe(URI uri,Set<String> labels,boolean deep,long millis,String previous){
+    synchronized String observe(URI uri,Set<String> labels,Map<String,Integer> roleCounts,boolean deep,long millis,String previous){
         if(!enabled())return "";
         String k=key(uri);if(k.isEmpty())return "";
         TreeSet<String> clean=new TreeSet<>();
         for(String label:labels){String safe=WebMapPolicy.label(label);if(!safe.isEmpty())clean.add(safe);}
-        if(clean.isEmpty())return "";
+        SortedMap<String,Integer> roles=WebMapPolicy.coarseRoles(roleCounts);
+        if(clean.isEmpty()&&roles.isEmpty())return "";
         prune();JSONObject s=obj(sites,k),shapes=obj(s,"shapes"),edges=obj(s,"edges");
-        String shape=digest("shape|"+k+"|"+String.join("|",clean));if(shape.isEmpty())return "";
+        // Anonymous role counts are advisory structure, never selectors.
+        String shape=digest("shape_v2|"+k+"|"+String.join("|",clean)+"|"+roles.toString());if(shape.isEmpty())return "";
         JSONObject row=obj(shapes,shape);long n=now();
-        put(row,"labels",new JSONArray(clean));put(row,"seen",WebMapPolicy.increment(row.optInt("seen")));put(row,"stamp",n);
+        put(row,"labels",new JSONArray(clean));put(row,"roles",new JSONObject(roles));put(row,"seen",WebMapPolicy.increment(row.optInt("seen")));put(row,"stamp",n);
         put(shapes,shape,row);trim(shapes,MAX_SHAPES);
         if(previous!=null&&!previous.isEmpty()&&!previous.equals(shape)&&shapes.has(previous)){
             String edge=digest("scroll|"+previous+"|"+shape);JSONObject e=obj(edges,edge);
@@ -99,7 +101,7 @@ final class WebMap {
         if(!enabled()||!AppMap.get(context).sharing())return HubService.object("ok",false,"error_code","MAP_SHARING_DISABLED");
         prune();String k=key(uri);if(k.isEmpty())return HubService.object("ok",false,"error_code","INVALID_URL");
         JSONObject s=obj(sites,k),shapes=obj(s,"shapes"),edges=obj(s,"edges");JSONArray ss=new JSONArray(),ee=new JSONArray();
-        for(String id:AppMap.keys(shapes)){JSONObject row=obj(shapes,id);ss.put(HubService.object("id",id,"labels",row.optJSONArray("labels"),"visits",row.optInt("seen"),"stable",row.optInt("seen")>=2));}
+        for(String id:AppMap.keys(shapes)){JSONObject row=obj(shapes,id);ss.put(HubService.object("id",id,"labels",row.optJSONArray("labels"),"roles",obj(row,"roles"),"advisory_only",true,"visits",row.optInt("seen"),"stable",row.optInt("seen")>=2));}
         for(String id:AppMap.keys(edges)){JSONObject e=obj(edges,id);ee.put(HubService.object("from",e.optString("from"),"to",e.optString("to"),"action","scroll_down","observations",e.optInt("seen"),"advisory_only",true));}
         return HubService.object("ok",true,"historical_only",true,"learned",s.length()>0,"states",ss,"edges",ee,"visits",s.optInt("visits"),"fast",s.optInt("fast"),"deep",s.optInt("deep"),"prefer_deep",WebMapPolicy.preferDeep(s.optInt("fast"),s.optInt("deep")));
     }

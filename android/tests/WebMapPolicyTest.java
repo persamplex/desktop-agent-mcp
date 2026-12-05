@@ -22,6 +22,15 @@ public final class WebMapPolicyTest {
         check(WebMapPolicy.preferDeep(0,2));
         check(!WebMapPolicy.preferDeep(2,3));
         check(WebMapPolicy.increment(10000)==10000);
+        check(WebMapPolicy.role("android.widget.Button",true,false,false).equals("button"));
+        check(WebMapPolicy.role("android.view.View",true,false,false).equals("action"));
+        check(WebMapPolicy.role("android.widget.Button",false,false,false).isEmpty());
+        check(WebMapPolicy.role("android.widget.Button",true,true,false).isEmpty());
+        check(WebMapPolicy.role("android.widget.Button",true,false,true).isEmpty());
+        check(WebMapPolicy.role("custom.private.UserView",true,false,false).isEmpty());
+        java.util.Map<String,Integer> roles=new java.util.HashMap<>();roles.put("button",99);roles.put("private",1);roles.put("action",0);
+        check(WebMapPolicy.coarseRoles(roles).size()==1);
+        check(WebMapPolicy.coarseRoles(roles).get("button")==3);
         System.out.println("WebMap policy: "+checks+" checks passed");
     }
 }

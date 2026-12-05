@@ -22,6 +22,24 @@ final class WebMapPolicy {
         String s=text.toString().trim().toLowerCase(Locale.ROOT).replace('ي','ی').replace('ك','ک').replaceAll("\\s+"," ");
         return NAV.contains(s)?s:"";
     }
+    // Only fixed, coarse role categories; no arbitrary class names or content.
+    static String role(CharSequence name,boolean clickable,boolean editable,boolean sensitive){
+        if(name==null||!clickable||editable||sensitive)return "";
+        switch(name.toString()){
+            case "android.widget.Button":case "android.widget.ImageButton":return "button";
+            case "android.view.View":case "android.widget.TextView":return "action";
+            case "android.view.ViewGroup":case "android.widget.FrameLayout":case "android.widget.LinearLayout":return "container_action";
+            case "android.widget.ImageView":return "image_action";
+            default:return "";
+        }
+    }
+    static SortedMap<String,Integer> coarseRoles(Map<String,Integer> input){
+        SortedMap<String,Integer> out=new TreeMap<>();
+        for(String k:Arrays.asList("button","action","container_action","image_action")){
+            Integer n=input.get(k);if(n!=null&&n>0)out.put(k,Math.min(3,n));
+        }
+        return out;
+    }
     static boolean preferDeep(int fast,int deep){return deep>=2&&deep>fast*2;}
     static int increment(int x){return Math.min(10000,Math.max(0,x)+1);}
 }
