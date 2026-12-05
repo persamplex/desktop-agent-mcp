@@ -53,16 +53,16 @@ public final class LearningActivity extends Activity {
         buttons.addView(refresh,new LinearLayout.LayoutParams(0,dp(45),1));LinearLayout.LayoutParams second=new LinearLayout.LayoutParams(0,dp(45),1);second.leftMargin=dp(8);buttons.addView(reset,second);add(root,buttons,14);
         AppMap maps=AppMap.get(this);
         add(root,text("STRUCTURAL APP MEMORY",12,TEAL),6);
-        add(root,text("Learns safe native navigation in every eligible foreground app automatically. Web pages, chat lists, editable values and coordinates are excluded.",13,MUTED),8);
+        add(root,text("Learns safe native navigation in eligible foreground apps. WebMap learns fixed navigation controls during explicitly requested, verified browser missions. Chat lists, editable values, private page text and coordinates are not stored.",13,MUTED),8);
         Switch automatic=new Switch(this);automatic.setText("Continuous structural learning");automatic.setTextColor(TEXT);automatic.setChecked(maps.enabled());
         automatic.setOnCheckedChangeListener((v,on)->{maps.setEnabled(on);updateMapSummary();});add(root,automatic,8);
         mapSummary=text("",13,TEAL);add(root,mapSummary,10);updateMapSummary();
         Switch sharing=new Switch(this);sharing.setText("Share structural maps with enrolled hub");sharing.setTextColor(TEXT);sharing.setChecked(maps.sharing());
         sharing.setOnCheckedChangeListener((v,on)->{maps.setSharing(on);updateMapSummary();});add(root,sharing,8);
         Button memory=button("Inspect learned app maps");memory.setOnClickListener(v->showMaps());add(root,memory,8);
-        Button forget=button("Clear app maps");forget.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Clear structural memory?")
-            .setMessage("Deletes all local app trees and observed routes. Does not clear existing server skills.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{maps.clear();updateMapSummary();}).show());add(root,forget,14);
+        Button forget=button("Clear app and web maps");forget.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Clear structural memory?")
+            .setMessage("Deletes local app maps and WebMap observations. Does not clear existing server skills.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{maps.clear();WebMap.get(this).clear();updateMapSummary();}).show());add(root,forget,14);
         add(root,text("APP",11,MUTED),4);apps=new Spinner(this);apps.setBackground(shape(CARD,8));add(root,apps,12);
         add(root,text("METRIC",11,MUTED),4);metric=new Spinner(this);metric.setBackground(shape(CARD,8));
         metric.setAdapter(adapter(Arrays.asList("Batch · per completed step","Browser · per completed page")));add(root,metric,12);
@@ -76,7 +76,8 @@ public final class LearningActivity extends Activity {
         AppMap maps=AppMap.get(this);JSONArray rows=maps.catalog(false).optJSONArray("apps");
         int states=0,routes=0,mapped=0,n=rows==null?0:rows.length();
         for(int i=0;i<n;i++){JSONObject a=rows.optJSONObject(i);if(a!=null){states+=a.optInt("states");routes+=a.optInt("transitions");if(a.optInt("states")>0)mapped++;}}
-        mapSummary.setText((maps.enabled()?"AUTO LEARNING":"PAUSED")+"  ·  "+mapped+"/"+n+" apps mapped  ·  "+states+" states  ·  "+routes+" routes");
+        JSONObject web=WebMap.get(this).summary();
+        mapSummary.setText((maps.enabled()?"AUTO LEARNING":"PAUSED")+"  ·  "+mapped+"/"+n+" apps mapped  ·  "+states+" states  ·  "+routes+" routes\nWEBMAP  ·  "+web.optInt("sites")+" sites  ·  "+web.optInt("states")+" states  ·  "+web.optInt("visits")+" verified observations");
     }
     private void showMaps(){
         AppMap maps=AppMap.get(this);JSONArray rows=maps.catalog(false).optJSONArray("apps");

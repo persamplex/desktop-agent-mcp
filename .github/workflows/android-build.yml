@@ -41,6 +41,8 @@ jobs:
           mkdir -p /tmp/structural-policy-test
           javac -d /tmp/structural-policy-test android/src/main/java/io/persamplex/agent/StructuralPolicy.java android/tests/StructuralPolicyTest.java
           java -cp /tmp/structural-policy-test io.persamplex.agent.StructuralPolicyTest
+          javac -d /tmp/structural-policy-test android/src/main/java/io/persamplex/agent/WebMapPolicy.java android/tests/WebMapPolicyTest.java
+          java -cp /tmp/structural-policy-test io.persamplex.agent.WebMapPolicyTest
       - name: Build and verify APK
         id: apk
         env:

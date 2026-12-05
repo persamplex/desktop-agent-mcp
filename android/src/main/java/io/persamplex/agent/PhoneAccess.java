@@ -1232,13 +1232,15 @@ public final class PhoneAccess extends AccessibilityService {
                 startBatch(session,args,result,expires);
                 return;
             case "android_atlas_clear":
-                atlas.clear();AdaptiveStats.get(this).clear();AppMap.get(this).clear();result.complete(response("ok",true,"local_memory_cleared",true));return;
+                atlas.clear();AdaptiveStats.get(this).clear();AppMap.get(this).clear();WebMap.get(this).clear();result.complete(response("ok",true,"local_memory_cleared",true));return;
             case "android_demo_export":
                 result.complete(failure("TEACHING_REPLACED","Use structural app maps"));return;
             case "android_map_list":
                 result.complete(AppMap.get(this).catalog(true));return;
             case "android_map_read":
                 result.complete(AppMap.get(this).read(args.optString("package_id"),true));return;
+            case "android_web_map_read":
+                result.complete(WebMap.get(this).read(webUri(args.optString("url"),false)));return;
             case "android_map_current":
                 AppMap map=AppMap.get(this);
                 String pkg=args.optString("package_id");
@@ -1881,11 +1883,14 @@ public final class PhoneAccess extends AccessibilityService {
     private static final class WebSlice {
         final LinkedHashSet<String> text=new LinkedHashSet<>();
         final LinkedHashSet<String> links=new LinkedHashSet<>();
-        boolean truncated,expectedFound,errorPage;
+        final LinkedHashSet<String> navigation=new LinkedHashSet<>();
+        boolean truncated,expectedFound,errorPage,sensitiveBranch;
         int scanned;
     }
     private void webScan(AccessibilityNodeInfo node,Rect frame,ScanBudget budget,WebSlice slice,String expected,int depth) {
-        if (budget.exhausted() || sensitive(node) || node.isEditable()) return;
+        if (budget.exhausted()) return;
+        if (sensitive(node)) { slice.sensitiveBranch=true;return; }
+        if (node.isEditable()) return;
         budget.visited++;
         Rect b=new Rect(); node.getBoundsInScreen(b);
         boolean visible=node.isVisibleToUser() && !b.isEmpty() && Rect.intersects(frame,b);
@@ -1894,6 +1899,7 @@ public final class PhoneAccess extends AccessibilityService {
             String name=cap(node.getText(),1000);
             if (name.isEmpty() && clickable(node)) name=cap(node.getContentDescription(),240);
             String norm=normalized(name);
+            if (clickable(node)) { String safe=WebMapPolicy.label(name);if(!safe.isEmpty())slice.navigation.add(safe); }
             if (!expected.isEmpty() && norm.contains(expected)) slice.expectedFound=true;
             if (norm.contains("err_connection_") || norm.contains("err_name_not_resolved") ||
                 norm.equals("this site can’t be reached") || norm.equals("this site can't be reached") ||
@@ -1946,7 +1952,9 @@ public final class PhoneAccess extends AccessibilityService {
         boolean verifiedUrl,contentVerified;
         String decision="initial",lastBlock="waiting_for_page",urlEvidence="none";
         int fallbacks;
-        boolean partialAllowed;
+        boolean partialAllowed,learnedDeep;
+        String learnedShape="";
+        int learnedViews;
         final JSONArray decisions=new JSONArray();
         final LinkedHashSet<String> collectedText=new LinkedHashSet<>(),collectedLinks=new LinkedHashSet<>();
         boolean truncated;
@@ -1999,6 +2007,7 @@ public final class PhoneAccess extends AccessibilityService {
             attempts=0;scrolls=0;scanned=0;truncated=false;verifiedUrl=false;contentVerified=false;
             decision="initial";lastBlock="waiting_for_page";urlEvidence="none";fallbacks=0;
             partialAllowed=currentPage.optBoolean("allow_partial",false);
+            learnedDeep=WebMap.get(PhoneAccess.this).preferDeep(target);learnedShape="";learnedViews=0;
             verifiedWindow="";documentName="";collectedText.clear();collectedLinks.clear();
             try {
                 Intent intent=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(target.toASCIIString()))
@@ -2048,7 +2057,7 @@ public final class PhoneAccess extends AccessibilityService {
                     else {lastBlock=address.isEmpty()?"address_not_visible":"address_mismatch";retryRead();}
                     return;
                 }
-                boolean deep=markerOnly || attempts>=4 || age>=900;
+                boolean deep=learnedDeep || markerOnly || attempts>=4 || age>=900;
                 String strategy=markerOnly?"marker_only_partial":deep?"deep_web_scan":"fast_web_scan";
                 if(!decision.equals(strategy)){decision=strategy;if(deep)fallbacks++;note("strategy_switch");}
                 web=webRoot(root,new ScanBudget(Math.min(pageDeadline,SystemClock.elapsedRealtime()+(deep?550:220)),deep?450:160),0);
@@ -2081,6 +2090,13 @@ public final class PhoneAccess extends AccessibilityService {
                     completed.put(pageResult(false,"Address hidden; marker matched; scroll not attempted"));currentPage=null;index++;
                     main.post(this::nextPage);return;
                 }
+                // Learn only the current explicitly requested and verified origin.
+                // No editable values, private strings or historical click authority.
+                if(matches && verifiedUrl && !slice.sensitiveBranch && !slice.truncated && permitted() && sameForeground(root)) {
+                    String prior=afterScroll?learnedShape:"";
+                    learnedShape=WebMap.get(PhoneAccess.this).observe(target,slice.navigation,deep,SystemClock.elapsedRealtime()-pageStart,prior);
+                    if(!learnedShape.isEmpty())learnedViews++;
+                } else learnedShape="";
                 if (scrolls>=requestedScrolls) {
                     completed.put(pageResult(true,""));currentPage=null;index++;
                     main.post(this::nextPage);return;
@@ -2097,6 +2113,8 @@ public final class PhoneAccess extends AccessibilityService {
                 "link_labels",new JSONArray(collectedLinks),"scan_truncated",truncated,
                 "nodes_scanned",scanned,"attempts",attempts,"strategy",decision,"fallbacks",fallbacks,
                 "url_evidence",urlEvidence,"last_block",lastBlock,
+                "web_map_learned_views",AppMap.get(PhoneAccess.this).sharing()?learnedViews:0,
+                "web_map_preferred_deep",AppMap.get(PhoneAccess.this).sharing()&&learnedDeep,
                 "elapsed_ms",SystemClock.elapsedRealtime()-pageStart,"error",reason);
         }
         boolean safeScroll(AccessibilityNodeInfo root,AccessibilityNodeInfo web) {

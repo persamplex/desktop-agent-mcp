@@ -8,6 +8,7 @@ final class WebMapPolicy {
     private static final Set<String> NAV=new HashSet<>(Arrays.asList(
         "home","back","close","menu","navigation menu","open menu","search",
         "next","previous","filter","sort","view","list","grid","refresh","reload",
+        "dashboard","overview","devices","reports","help","images","videos","news","all","web","documentation",
         "خانه","بازگشت","بستن","منو","جستجو","جست‌وجو","بعدی","قبلی","مرتب سازی","فیلتر"));
     static String origin(URI u){
         if(u==null||!"https".equalsIgnoreCase(u.getScheme())||u.getHost()==null||
