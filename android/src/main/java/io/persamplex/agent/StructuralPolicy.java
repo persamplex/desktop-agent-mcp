@@ -27,7 +27,7 @@ final class StructuralPolicy {
     private static final Set<String> TAB_LABELS=new HashSet<>(Arrays.asList("home","chats","contacts","calls","settings","search","search and explore","explore","reels","profile","inbox","notifications","activity","alarm","timer","stopwatch","world clock"));
     static boolean menuLabel(String s){return MENU_LABELS.contains(s);}
     static boolean tabLabel(String s){return TAB_LABELS.contains(s);}
-    static boolean rowRole(String role){return role.equals("android.widget.FrameLayout")||role.equals("android.widget.LinearLayout")||role.equals("android.widget.RelativeLayout")||role.equals("android.view.View")||role.endsWith("Button");}
+    static boolean rowRole(String role){return role!=null&&(role.equals("android.widget.FrameLayout")||role.equals("android.widget.LinearLayout")||role.equals("android.widget.RelativeLayout")||role.equals("android.view.View")||role.endsWith("Button"));}
     // Unknown scroll/list content must not qualify as a menu merely because a
     // few strings happen to match. All rows must be simple fixed-label rows.
     static boolean menuGroup(List<String> labels,boolean scroll){
@@ -38,7 +38,7 @@ final class StructuralPolicy {
         return strong>=(scroll?2:1);
     }
     static boolean menuSubset(List<String> known,int total,boolean scroll){
-        if(total<3||total>12||known.size()>total||known.size()*2<total)return false;
+        if(known==null||total<3||total>12||known.size()>total||known.size()*2<total)return false;
         return menuGroup(known,scroll);
     }
     static boolean tabGroup(List<String> labels){
@@ -72,7 +72,7 @@ final class StructuralPolicy {
     static String resourceLabel(String suffix){String s=IDS.get(suffix);return s==null?"":s;}
     static boolean safeResource(String suffix){return IDS.containsKey(suffix);}
     static boolean genericNavigation(String role,String desc,boolean leaf){
-        return leaf&&!desc.isEmpty()&&(role.equals("android.view.View")||role.equals("android.widget.ImageView")||
+        return leaf&&role!=null&&DESCRIPTIONS.contains(desc)&&(role.equals("android.view.View")||role.equals("android.widget.ImageView")||
             role.endsWith("Button")||role.equals("android.widget.TextView")||role.equals("custom"));
     }
 }
